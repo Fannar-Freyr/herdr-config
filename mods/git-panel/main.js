@@ -1130,16 +1130,6 @@ export default class GitPanel extends View {
   work(t) {
     const st = this.status, here = { branch: st.branch };
     const total = st.staged.length + st.unstaged.length;
-    const count = st.staged.length || st.unstaged.length;
-    const commitLabel = st.staged.length ? `Commit ${count} file${count === 1 ? "" : "s"}` : count ? `Commit all (${count})` : "Commit";
-    const enabled = Boolean(this.message.trim() && total && !this.busy && !this.state);
-    // Just committed, with no new message typed: the button pushes. Only once the graph shows
-    // the commit (the push checks the branch is still on what was read).
-    const to = this.pushTarget(), h = this.current();
-    const offering = Boolean(this.offer && !this.message.trim() && to && h && h.sha === st.oid && (st.ahead > 0 || to.track) && !this.state);
-    const pushable = offering && !this.busy;
-    const who = this.writing?.who ?? write.writer(this.writer);
-    const chooseWriter = () => this.menu({ kind: "writer", writers: write.WRITERS.map(w => ({ id: w.id, label: w.label })), writer: this.writer });
     const rows = [];
     const list = (group, files) => files.slice(0, FILES).map((f, i) => this.file(t, `git-w-${group}-${i}`, { ...f, ...(this.stats[group][f.path] ?? {}) }, {
       click: () => this.show(f.path, group),
@@ -1164,35 +1154,7 @@ export default class GitPanel extends View {
     return v_flex().size_full().min_h(0)
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().p(6).children(rows))
-        .child(Scrollbar.vertical("git-work").absolute().inset_0()))
-      .when(Boolean(this.drafts.get(this.draftKey)?.suggestion), el => el.child(
-        h_flex().px(10).pt(4).child(this.button(t, "git-use-generated", ICON("write"), "Replace the draft with the generated message",
-          () => this.useGenerated(), { label: "Use generated message" }))))
-      .child(h_flex().flex_none().p(10).gap(8).items_end().border_t(1).border_color(t.border)
-        // The message, and at its right the button that has it written.
-        .child(h_flex().id("git-message").flex_1().min_w(0).min_h(32).pl(10).pr(3).py(3).gap(4).items_start().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text()
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          // Cmd+Enter, should the field pass it on instead of saying "submit".
-          .on_key_down((e, cx) => { if (e.key === "enter" && e.modifiers?.platform) { this.commit(cx); cx.stop_propagation(); cx.notify(); } })
-          .child(div().flex_1().min_w(0).py(3).child(Textarea.new(this.input).w_full().text_size(12).text_color(t.foreground)))
-          // The sparkle, and the glyph of who writes: Claude's in its orange, Codex's in the text color.
-          .child(h_flex().id("git-write").flex_none().h(24).px(5).gap(3).items_center().justify_center().rounded(6).text_color(this.writing ? t.accent : total ? t.muted : t.dim)
-            .tooltip(this.writing ? `${who.label} is writing…` : `Write the message with ${who.label}. Right-click to choose who writes`)
-            .when(Boolean(total) && !this.writing, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
-            .on_click((_e, cx) => { cx.stop_propagation(); this.generate(cx); cx.notify(); })
-            .on_mouse_down("right", chooseWriter)
-            .child(this.writing ? svg(CHROME("spinner")).size(13).spin(900) : svg(ICON("write")).size(13))
-            .child(svg(ICON(who.tool)).size(11).flex_none().when(who.tool === "claude", (e) => e.text_color(CLAUDE))))
-          .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), "Choose commit-message writer", chooseWriter)))
-        .child(offering
-          ? h_flex().id("git-offer-push").h(32).px(12).gap(5).flex_none().items_center().rounded(8).bg(pushable ? t.solid : t.raised).text_color(pushable ? t.solid_foreground : t.dim).text_size(12)
-            .tooltip(`Push to ${to.label}`)
-            .when(pushable, (e) => e.cursor_pointer()).on_click((_e, cx) => { if (pushable) this.push(cx); cx.notify(); })
-            .child(this.busy === "push" ? "Pushing…" : st.ahead ? `Push ↑${st.ahead}` : "Push")
-          : div().id("git-commit").h(32).px(12).flex().flex_none().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
-            .tooltip("Commit (Cmd+Enter in the message)")
-            .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => { this.commit(cx); cx.notify(); })
-            .child(this.busy === "commit" ? "Committing…" : commitLabel)));
+        .child(Scrollbar.vertical("git-work").absolute().inset_0()));
   }
 
   // The files of a commit or a stash, under what is said about it.
