@@ -171,3 +171,49 @@ export function nameError(name) {
   if (name.includes("..") || name.endsWith(".") || name.endsWith(".lock") || name.includes("@{")) return "git doesn't allow that name";
   return null;
 }
+
+// A whole read of a repository as one command. Each command sent to another machine costs
+// about a tenth of a second however little git does, so the probe, the reads and the log go
+// in one. The log is left out while what it depends on (refs, stashes, HEAD, `limit`) still
+// gives the key the panel has (`$1`). Each part is written after a line "<mark> name code":
+// `$2` is the mark, new for each read, so no output can be taken for one.
+const UNDER_WAY = { "rebase-merge": "Rebase", "rebase-apply": "Rebase", MERGE_HEAD: "Merge", CHERRY_PICK_HEAD: "Cherry-pick", REVERT_HEAD: "Revert", BISECT_LOG: "Bisect" };
+const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+const words = (args) => args.map(quote).join(" ");
+const PARTS = ["status", "status.err", "unstaged", "staged", "remotes", "refs", "stashes", "log"];
+
+export function readScript(limit) {
+  return [
+    'top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 3; dir=$(git rev-parse --absolute-git-dir) || exit 3',
+    'common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 3; cd "$top" || exit 3',
+    't=$(mktemp -d) || exit 4; trap \'rm -rf "$t"\' EXIT',
+    `g() { git ${words(READ)} "$@"; }`,
+    'run() { n=$1; shift; "$@" >"$t/$n" 2>"$t/$n.err"; echo $? >"$t/$n.code"; }',
+    `run status g ${words(statusArgs)} &`,
+    'run unstaged g diff --numstat -z --no-renames &',
+    'run staged g diff --cached --numstat -z --no-renames &',
+    'run remotes g remote &',
+    `run refs g ${words(refArgs)}; run stashes g ${words(stashArgs)}`,
+    'head=$(git rev-parse -q --verify HEAD); key=$({ cat "$t/refs" "$t/stashes"; echo "$head $top"; } | cksum | tr " " :)' + `:${Number(limit)}`,
+    `if [ "$key" != "$1" ]; then if [ -n "$head" ]; then run log g ${words(logArgs(limit, true))}; else run log g ${words(logArgs(limit, false))}; fi; fi`,
+    'wait; echo 0 >"$t/status.err.code"',
+    'printf "%s probe 0\\n%s\\n%s\\n%s\\n" "$2" "$top" "$dir" "$common"',
+    'for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do if [ -e "$dir/$f" ]; then echo "$f"; fi; done',
+    'printf "%s key 0\\n%s" "$2" "$key"',
+    `for n in ${PARTS.join(" ")}; do if [ -f "$t/$n.code" ]; then printf "%s %s %s\\n" "$2" "$n" "$(cat "$t/$n.code")"; cat "$t/$n"; fi; done`,
+  ].join("\n");
+}
+
+// What `readScript` wrote: null outside a repository, else { root, dir, common, state, key,
+// parts: { name: { code, out } } }. A part not read (the log, when the key held) is missing.
+export function parseRead(text, mark) {
+  const parts = {};
+  for (const chunk of text.split(mark).slice(1)) {
+    const nl = chunk.indexOf("\n"), [, name, code] = chunk.slice(0, nl).split(" ");
+    parts[name] = { code: Number(code), out: chunk.slice(nl + 1) };
+  }
+  if (!parts.probe) return null;
+  const [root, dir, common, ...rest] = parts.probe.out.split("\n");
+  if (!root) return null;
+  return { root, dir, common, state: UNDER_WAY[rest.find((line) => UNDER_WAY[line])] ?? null, key: parts.key?.out ?? "", parts };
+}

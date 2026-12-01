@@ -42,8 +42,10 @@ const ROW = 26, LANE = 12, PAD = 9, LANES = 9;
 const AVATAR = 16, AGO = 28;
 // The key of the row for what is not committed yet.
 const WORK = "WORK";
-// Commits read at first, and more with each "Load more".
-const PAGE = 1000, MOST = 10000;
+// Commits read at first, and more with each "Load more" (or the wheel at the end of the list).
+const FIRST = 25, PAGE = 100, MOST = 10000;
+// Repositories whose last read is kept, to show at once when the panel comes back to one.
+const KEEP = 12;
 // Files listed for one commit, and uncommitted files drawn in one list.
 const FILES = 300;
 // The lower half's height, as a share of the panel's (`split`, dragged on the line above it,
@@ -96,6 +98,11 @@ const branchPill = (p) => p.kind === "head" || p.kind === "remote";
 // focused) it is the tab's first terminal's, else the space's first terminal's. The space's
 // `folder` is the last resort: it is where the space was made, often another project.
 const held = new Map();
+// What was shown of a repository, by the panel's `key()`: going to another space and back
+// shows it at once, and the read that follows brings it up to date (`keep()`).
+const kept = new Map();
+const KEPT = ["root", "on", "common", "state", "status", "heads", "remotes", "tags", "stashes", "remoteNames", "stats",
+  "commits", "rows", "width", "index", "pills", "limit", "more", "paged", "stamp", "logged", "logKey", "sel", "details", "hub", "hubAt", "hubRoot"];
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
@@ -208,7 +215,10 @@ export default class GitPanel extends View {
   // the layout: without this it read only while the layout's own panel was shown.
   shows() {
     if (this.pin) return true;
-    if (this.inTab) { const tab = focused()?.tab; return panes().some((p) => p.mod === MOD && p.tab === tab); }
+    // A pane can't ask which pane it is. It is in the tab it was last drawn in (`render`): Herdr
+    // draws only what is on screen. So a pane in another space or tab doesn't follow the focus
+    // there, and still has its own repository read when it comes back.
+    if (this.inTab) return Boolean(this.drawnIn) && this.drawnIn === focused()?.tab;
     return visible();
   }
 
@@ -256,7 +266,7 @@ export default class GitPanel extends View {
     this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.stashes = []; this.remoteNames = [];
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
-    this.limit = PAGE; this.more = false; this.paged = null; this.stamp = null;
+    this.limit = FIRST; this.more = false; this.paged = null; this.stamp = null; this.logged = null; this.logKey = null;
     this.sel = null; this.details = new Map(); this.empty = null; this.offer = null;
     this.job = null;
     this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
@@ -287,7 +297,7 @@ export default class GitPanel extends View {
     if (!this.shows()) return;
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
     // (`graph()`), and this is for the rest.
-    if (this.view === "graph" && this.nearEnd()) this.loadMore(cx);
+    if (this.view === "graph" && this.nearEnd(true)) this.loadMore(cx);
     // A read that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the reads would run back to back.
     if (now - this.last < this.cost * 4) return;
@@ -323,8 +333,10 @@ export default class GitPanel extends View {
     if (this.loading) { this.again = true; return; }
     const { cwd, on } = this.where(), context = this.key();
     if (context !== this.context) {
+      this.keep();
       this.reset();
       this.context = context;
+      this.restore(context);
       this.showDraft(null);
     }
     if (!cwd) { this.error = "No folder"; return; }
@@ -339,10 +351,26 @@ export default class GitPanel extends View {
     });
   }
 
+  // The repository shown, kept for when the panel comes back to it, and taken back then.
+  keep() {
+    if (!this.context || !this.root) return;
+    kept.delete(this.context);
+    kept.set(this.context, Object.fromEntries(KEPT.map((name) => [name, this[name]])));
+    if (kept.size > KEEP) kept.delete(kept.keys().next().value);
+  }
+
+  restore(context) {
+    const was = kept.get(context);
+    if (was) Object.assign(this, was, { details: new Map(was.details) });
+  }
+
   async read(cwd, on, context) {
     const folder = this.folder(), chosen = this.choice[folder];
-    const at = await ops.probe(chosen ?? cwd, on);
+    // The page asked for when this read began: "Load more" may ask for the next one meanwhile.
+    const limit = this.limit, mark = `\x1egp${Math.random().toString(36).slice(2)}`;
+    const r = await exec("sh", ["-c", git.readScript(limit), "git-read", this.logged ? this.logKey ?? "" : "", mark], { cwd: chosen ?? cwd, on });
     if (this.key() !== context) return;
+    const at = r.code === 0 ? git.parseRead(r.stdout, mark) : null;
     if (!at) {
       // The repository chosen is gone: back to the folder's own. Or the folder is in none:
       // the first one under it is shown, and the others are in the header's list.
@@ -354,32 +382,26 @@ export default class GitPanel extends View {
       const was = this.context; this.reset(); this.context = was; this.stale = false; this.last = Date.now(); this.error = "Not a git repository"; return;
     }
     this.survey(cwd, on, folder);
-    const ask = (args) => exec("git", [...git.READ, ...args], { cwd: at.root, on });
-    const [status, refs, stashes, remotes, unstaged, staged] = await Promise.all([
-      ask(git.statusArgs), ask(git.refArgs), ask(git.stashArgs), ask(["remote"]),
-      ask(["diff", "--numstat", "-z", "--no-renames"]), ask(["diff", "--cached", "--numstat", "-z", "--no-renames"]),
-    ]);
-    if (status.code !== 0) throw new Error(status.stderr.trim() || "git status failed");
-    if (this.key() !== context) return;
-    const st = git.parseStatus(status.stdout), dirty = st.staged.length + st.unstaged.length > 0;
-    // The page asked for when this read began: "Load more" may ask for the next one meanwhile.
-    const limit = this.limit;
-    const stamp = `${git.hash(refs.stdout)}:${git.hash(stashes.stdout)}:${st.oid}:${st.branch}:${dirty}:${limit}`;
-    let log = null;
-    if (stamp !== this.stamp || at.root !== this.root) {
-      log = await ask(git.logArgs(limit, Boolean(st.oid)));
-      if (this.key() !== context) return;
-    }
+    const part = (name) => at.parts[name] ?? { code: 1, out: "" };
+    const status = part("status"), refs = part("refs"), stashes = part("stashes");
+    if (status.code !== 0) throw new Error(part("status.err").out.trim() || "git status failed");
+    const st = git.parseStatus(status.out), dirty = st.staged.length + st.unstaged.length > 0;
+    // The log comes only when what it depends on changed (its key: refs, stashes, HEAD, page).
+    // One that failed is not kept, and is asked for again.
+    const log = at.parts.log;
+    if (log) { this.logged = log.code === 0 ? git.parseLog(log.out) : []; this.logKey = log.code === 0 ? at.key : null; }
+    const stamp = `${at.key}:${st.branch}:${dirty}`, moved = at.root !== this.root;
     this.root = at.root; this.on = on; this.common = at.common; this.state = at.state; this.error = null;
     this.showDraft(JSON.stringify([on ?? null, at.root]));
     this.status = st;
-    this.stats = { unstaged: git.parseNumstat(unstaged.stdout), staged: git.parseNumstat(staged.stdout) };
-    this.remoteNames = remotes.stdout.split("\n").filter(Boolean);
-    if (log) {
-      const r = git.parseRefs(refs.stdout, this.remoteNames);
-      this.heads = r.heads; this.remotes = r.remotes; this.tags = r.tags.sort((a, b) => b.time - a.time);
-      this.stashes = git.parseStashes(stashes.stdout);
-      this.history(log.code === 0 ? git.parseLog(log.stdout) : [], dirty, limit);
+    this.stats = { unstaged: git.parseNumstat(part("unstaged").out), staged: git.parseNumstat(part("staged").out) };
+    this.remoteNames = part("remotes").out.split("\n").filter(Boolean);
+    if (stamp !== this.stamp || moved) {
+      const refsRead = git.parseRefs(refs.out, this.remoteNames);
+      this.heads = refsRead.heads; this.remotes = refsRead.remotes; this.tags = refsRead.tags.sort((a, b) => b.time - a.time);
+      this.stashes = git.parseStashes(stashes.out);
+      // `history` puts the row of uncommitted changes on top: on a copy, the log is kept.
+      this.history([...(this.logged ?? [])], dirty, limit);
       this.stamp = stamp;
     }
     // What was selected may be gone: a commit rewritten, the last change committed.
@@ -758,9 +780,12 @@ export default class GitPanel extends View {
   // last layout: one of another list (another repository, before a page came) is not believed.
   // A row is drawn a whole number of the screen's pixels tall, so at a zoom the list is up to a
   // pixel a row longer than ROW says (26154 for 1000 rows at 1.3).
-  nearEnd() {
+  // `scrolled`: only when the list is longer than the screen. A first page that fits is at its
+  // end without being scrolled to it, and would read the next page at once.
+  nearEnd(scrolled = false) {
     const s = this.scroll, high = s.content_size().height, view = s.viewport_size().height, n = this.commits.length;
     if (!high || !view || Math.abs(high - Math.max(n * ROW, view)) > n + ROW * 2) return false;
+    if (scrolled && n * ROW <= view) return false;
     return s.offset().y + view >= high - Math.max(view, ROW * 20);
   }
 
@@ -1262,6 +1287,7 @@ export default class GitPanel extends View {
     if (this.other) return this.other.render(cx);
     for (const [name, value] of Object.entries(this.pending)) localStorage.setItem(name, value);
     this.pending = {};
+    if (this.inTab) this.drawnIn = focused()?.tab ?? this.drawnIn;
     const shown = this.shows();
     if (shown && this.key() !== this.context) this.after(cx, async (cx) => { if (this.key() !== this.context) this.refresh(cx); });
     const index = shown && shared("git-panel.index-changed");
