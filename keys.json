@@ -44,7 +44,10 @@
       "command": "pane.split",
       "args": {
         "direction": "right",
-        "mod": "git-panel"
+        "mod": "git-panel",
+        "props": {
+          "inTab": true
+        }
       }
     },
     "alt-down": "agent.next",

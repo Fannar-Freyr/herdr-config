@@ -143,6 +143,9 @@ export default class GitPanel extends View {
     // here and kept: after an `await`, `props()` and `localStorage` may answer for another
     // copy, the one that drew last.
     this.pin = typeof p?.root === "string" ? { cwd: p.root, on: p.on ?? null } : null;
+    // Opened as a pane in a tab (keys.json passes props { inTab: true }): the layout can't say
+    // whether it shows, so it does while the shown tab has a Git Panel pane.
+    this.inTab = p?.inTab === true;
     this.pending = {};
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
@@ -203,7 +206,11 @@ export default class GitPanel extends View {
 
   // Whether this copy is on screen. One pinned to a folder is a test window, which is not in
   // the layout: without this it read only while the layout's own panel was shown.
-  shows() { return Boolean(this.pin) || visible(); }
+  shows() {
+    if (this.pin) return true;
+    if (this.inTab) { const tab = focused()?.tab; return panes().some((p) => p.mod === MOD && p.tab === tab); }
+    return visible();
+  }
 
   // The folder the pane is in, and the repository chosen for it when one was.
   folder() { return JSON.stringify(this.where()); }
