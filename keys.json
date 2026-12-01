@@ -40,6 +40,13 @@
     "alt-[": "tab.prev",
     "ctrl-shift-a": "space.next",
     "ctrl-shift-q": "space.prev",
+    "ctrl-shift-g": {
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "git-panel"
+      }
+    },
     "alt-down": "agent.next",
     "alt-up": "agent.prev",
     "ctrl-?": "app.help",
