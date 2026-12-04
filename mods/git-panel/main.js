@@ -16,6 +16,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
+import { distroWatch, inDistro } from "./distro-watch.js";
 import Menu, { any, height } from "./menu.js";
 import Naming from "./naming.js";
 import BranchPicker, { missingUpstreamBadge } from "./review-base.js";
@@ -215,6 +216,7 @@ export default class GitPanel extends View {
   }
 
   close() {
+    for (const w of this.watches ?? []) w?.cancel?.();
     if (this.pending?.commitDrafts !== undefined) localStorage.setItem("commitDrafts", this.pending.commitDrafts);
   }
 
@@ -321,7 +323,8 @@ export default class GitPanel extends View {
   }
 
   // Changes under the folder make the next tick read again. Only on this machine: another
-  // one's folder can't be watched, and is read on a timer.
+  // one's folder can't be watched, and is read on a timer. In WSL mode Herdr's watch never
+  // fires inside the distro, so those folders get distroWatch() (distro-watch.js).
   watch(cx) {
     if (this.on || !this.root || this.watching === this.root) return;
     const root = this.root, dirs = [root];
@@ -334,11 +337,14 @@ export default class GitPanel extends View {
     dirs.forEach((dir, i) => cx.spawn(async () => {
       try {
         while (this.turn === turn) {
-          this.watches[i] = watchFolder(dir);
+          this.watches[i] = inDistro(dir, this.on) ? distroWatch(dir) : watchFolder(dir);
           await this.watches[i];
           if (this.turn === turn) this.stale = true;
         }
-      } catch { if (this.turn === turn) this.watching = null; }
+      } catch (e) {
+        // Too big to watch in the distro: left to the timer, as watchFolder's limit is.
+        if (this.turn === turn && !/too many folders/.test(String(e))) this.watching = null;
+      }
     }));
   }
 
