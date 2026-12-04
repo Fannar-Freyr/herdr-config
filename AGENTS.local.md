@@ -129,4 +129,6 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - my-spaces, my-status: local machine labelled "WSL". git-panel commit-message tool: no `cwd` in WSL mode.
 - Switched 2026-12-04. Verified: `home()` is `/home/fannar`, `appHome()` is `C:\\Users\\fannar.kristinsson\\.config\\herdr-app`. The old `localhost` spaces moved to this computer by themselves, with the same ids minus `localhost/` and their colours.
 - The Copilot hook no longer sets `HERDR_FILETREE_DIR`; the bridge writes to `~/.local/state/herdr-filetree` in the distro.
+- WSL mode starts terminals and mod `exec` without Windows' folders on PATH (interop works). Mods call Windows programs by full path in WSL mode (`winExe()` in filetree, notify.js). `~/.bashrc` adds System32, Windows, PowerShell and VS Code's bin back for terminals.
+- Copying from Copilot CLI (mouse select + Ctrl+C) put UTF-8 bytes on the clipboard as UTF-16 (mojibake) before that PATH fix; unconfirmed whether the fix solves it.
 - Image/PDF previews need `sudo apt install imagemagick poppler-utils` in the distro; HTML snapshots need Chromium.

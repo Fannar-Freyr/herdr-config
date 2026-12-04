@@ -4,7 +4,7 @@
 // and in-app toast are unchanged; this toast is silent. Coming back to Herdr
 // clears the ones it sent from the notification centre.
 
-import { agents, window, exec, appHome } from "herdr";
+import { agents, window, exec, appHome, settings } from "herdr";
 
 // How long a state must hold before it's news: an agent that finishes and
 // starts again within this is still working.
@@ -62,7 +62,9 @@ export class AgentAlerts {
   run(cx, args) {
     cx.spawn(async () => {
       try {
-        await exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `${appHome()}/mods/my-status/toast.ps1`, ...args], { timeout: 20_000 });
+        // WSL mode starts commands without Windows' folders on PATH.
+        const ps = settings()?.wsl ? "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe" : "powershell.exe";
+        await exec(ps, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `${appHome()}/mods/my-status/toast.ps1`, ...args], { timeout: 20_000 });
       } catch (e) {
         console.warn(`agent notification failed: ${e}`);
       }

@@ -156,6 +156,9 @@ const winPath = async (abs) => {
   if (r.code !== 0) throw new Error(r.stderr.trim() || "wslpath failed");
   return r.stdout.trim();
 };
+// WSL mode starts commands without Windows' folders on PATH: call Windows programs by full path.
+const winExe = (name) => !settings()?.wsl ? name
+  : name === "powershell.exe" ? "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe" : `/mnt/c/Windows/${name}`;
 const psQuote = (s) => "'" + s.replaceAll("'", "''") + "'";
 
 async function listDir(path, on) {
@@ -251,14 +254,14 @@ function parseNumstat(stdout, git) {
 async function openExternal(abs) {
   const platform = window()?.platform;
   const r = platform === "macos" ? await exec("open", ["--", abs])
-    : platform === "windows" ? await exec("powershell.exe", ["-NoProfile", "-Command", `Invoke-Item -LiteralPath ${psQuote(await winPath(abs))}`])
+    : platform === "windows" ? await exec(winExe("powershell.exe"), ["-NoProfile", "-Command", `Invoke-Item -LiteralPath ${psQuote(await winPath(abs))}`])
     : await exec("xdg-open", [abs]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "No app opens this file");
 }
 async function revealExternal(abs) {
   const platform = window()?.platform;
   if (platform === "macos") await exec("open", ["-R", "--", abs]);
-  else if (platform === "windows") await exec("explorer.exe", [`/select,${(await winPath(abs)).replace(/\//g, "\\")}`]);
+  else if (platform === "windows") await exec(winExe("explorer.exe"), [`/select,${(await winPath(abs)).replace(/\//g, "\\")}`]);
   else await exec("xdg-open", [abs.replace(/\/[^/]*$/, "") || "/"]);
 }
 // Local patch (not upstream): opens a folder in VS Code. A folder in WSL opens through VS Code's
@@ -283,7 +286,7 @@ async function openInCode(abs, on, cli) {
     args = ["--folder-uri", `vscode-remote://wsl+${encodeURIComponent(distro)}${encodeURI(abs)}`];
   }
   const app = cli === "code-insiders" ? "Microsoft VS Code Insiders" : "Microsoft VS Code";
-  const r = await exec("powershell.exe", ["-NoProfile", "-Command", `& { param($c, $f, $a) $p = (Get-Command "$c.cmd" -ErrorAction SilentlyContinue).Source; if (-not $p) { $p = Join-Path $env:LOCALAPPDATA "Programs\\$f\\bin\\$c.cmd" }; if (-not (Test-Path -LiteralPath $p)) { throw "VS Code ($c) is not installed" }; Start-Process -WindowStyle Hidden -FilePath $p -ArgumentList $a } ${psQuote(cli)} ${psQuote(app)} ${args.map(psQuote).join(",")}`]);
+  const r = await exec(winExe("powershell.exe"), ["-NoProfile", "-Command", `& { param($c, $f, $a) $p = (Get-Command "$c.cmd" -ErrorAction SilentlyContinue).Source; if (-not $p) { $p = Join-Path $env:LOCALAPPDATA "Programs\\$f\\bin\\$c.cmd" }; if (-not (Test-Path -LiteralPath $p)) { throw "VS Code ($c) is not installed" }; Start-Process -WindowStyle Hidden -FilePath $p -ArgumentList $a } ${psQuote(cli)} ${psQuote(app)} ${args.map(psQuote).join(",")}`]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "VS Code did not start");
 }
 function copy(cx, text) {
