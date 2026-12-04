@@ -422,6 +422,12 @@ export default class GitPanel extends View {
     if (this.sel?.kind === "work" && !dirty && !this.offer) this.sel = null;
     if (this.sel?.kind === "commit" && !this.index.has(this.sel.sha)) this.sel = null;
     if (this.sel?.kind === "stash" && !this.stashes.some((s) => s.sha === this.sel.sha)) this.sel = null;
+    // New uncommitted changes or a new commit on top take the selection when they appear.
+    const top = { root: at.root, dirty, oid: st.oid };
+    const was = this.top?.root === top.root ? this.top : null;
+    this.top = top;
+    if (was && dirty && !was.dirty) this.sel = { kind: "work" };
+    else if (was && !dirty && st.oid !== was.oid && this.index.has(st.oid)) this.sel = { kind: "commit", sha: st.oid };
     if (!this.sel) this.sel = dirty ? { kind: "work" } : st.oid && this.index.has(st.oid) ? { kind: "commit", sha: st.oid } : null;
     if (this.sel?.kind === "commit") this.load(this.sel.sha);
   }

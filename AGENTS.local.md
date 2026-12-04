@@ -74,6 +74,8 @@ Opening it: the palette entry "Open file tree" (`mods/palette/main.js`, id `file
 
 `mods/git-panel/main.js` `head()`: no "Git Panel" title (the repo name leads), and the Graph/Refs tabs use the filetree's Tree/Recent style (icon, label only on the selected one, `t.selected` when on, no container background).
 
+Auto-select (`read()`, `this.top`): when uncommitted changes appear the "work" row is selected; when HEAD moves to a new commit with a clean tree, that commit is selected. Only on a change within the same repo, not on first read.
+
 The root (`render()`, id `git-panel`) has no `rounded(10)` or border: it sits in a pane/panel that already has one.
 
 `head()`: no folder-name row; the repo row (`git-head`, the repo picker) shows only when the folder has several repositories. The branch row (`git-branch-row`) is: branch picker, fetch/pull/push, spacer, Graph/Refs. Right-click on either row opens the repo menu.
