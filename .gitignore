@@ -8,9 +8,13 @@
 !/settings.json
 !/programs.json
 !/AGENTS.local.md
+!/README.md
+!/THIRD_PARTY_NOTICES.md
+!/LICENSES/
 !/layouts/
 !/mods/
 !/themes/
+!/themes-library/
 
 # Herdr's own layouts: read-only, replaced on every start
 /layouts/.state/
@@ -36,6 +40,9 @@
 /mods/peek/
 /mods/picker/
 /mods/prompt/
+/mods/sheet-pane/
+/mods/sheet-side/
+/mods/sheet-tabs/
 /mods/spaces/
 /mods/tabs/
 /mods/terminals-bar/
