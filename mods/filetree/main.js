@@ -6,6 +6,7 @@
 // layout's pane frame, fonts from settings().
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextView } from "gpui-base";
+import { distroWatch, inDistro } from "./distro-watch.js";
 import ICONS from "./icons.js"; // copied from the file-icons mod (mods cannot import across folders)
 import { spaces, panes, agents, focused, exec, readTextFile, watchFolder, theme, settings, window, layout, home, appHome, props, run, notify, openOverlay, closeOverlay, shared, setShared } from "herdr";
 
@@ -14,7 +15,9 @@ const ICON = (name) => `mods/${NAME}/${name}.svg`;
 const ROW = 26;
 const PER_FOLDER = 2000;
 const FIND_LIMIT = 200;
-const FLASH_MS = 2700, TINT_MS = 45000, RUNNING_MS = 600000, CHIP_MS = 45000;
+const FLASH_MS = 2700, TINT_MS = 45000;
+// Read timing, as the git panel's: a change marks the tree stale, the next tick reads it.
+const TICK = 1500, HERE_EVERY = 15000, THERE_EVERY = 8000;
 const READ_REVEAL = 12, SEARCH_REVEAL = 60;
 const PRUNE = [".git", "node_modules", "target", ".venv", "__pycache__", "dist", ".next"];
 const HOME_PRUNE = ["Library", "AppData", ".Trash"];
@@ -331,7 +334,7 @@ export default class FileTree extends View {
     this.agoAt = 0;
     this.saved = new Map(); this.flashes = new Map(); this.bashStarts = new Map(); this.recent = [];
     this.sizes = new Map(); this.sizing = new Set(); this.visible = [];
-    this.chip = null; this.branchFlash = null; this.width = 320; this.query = ""; this.hits = null; this.searchSeq = 0;
+    this.branchFlash = null; this.width = 320; this.query = ""; this.hits = null; this.searchSeq = 0;
     this.seenAt = Date.now() - 2000; this.seenPreview = shared(`${NAME}.preview`)?.n ?? 0; this.seenView = shared(`${NAME}.view`)?.n ?? 0;
     this.uid = `${Date.now()}-${Math.random()}`; this.seenSend = shared(`${NAME}.send`)?.n ?? 0;
     this.input = InputState.new({ placeholder: "Filter files" });
@@ -349,7 +352,7 @@ export default class FileTree extends View {
       cx.notify();
     });
     this.watchActivity(cx);
-    cx.timer.every(10000, (cx) => this.refresh(cx));
+    cx.timer.every(TICK, (cx) => this.poll(cx));
     cx.timer.every(1000, (cx) => this.tick(cx));
   }
 
@@ -381,7 +384,8 @@ export default class FileTree extends View {
     this.entries = new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
     this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.index = null; this.hits = null;
     this.sizes = new Map(); this.sizing = new Set(); this.error = null; this.limited = false;
-    this.loading = false; this.again = false; this.watched = null; this.scrollTo = this.cursor || null;
+    this.watching?.cancel?.(); this.watching = null;
+    this.loading = false; this.again = false; this.watched = null; this.stale = false; this.scrollTo = this.cursor || null;
     if (this.query) { this.query = ""; this.input?.set_value(""); }
     this.closePreview();
   }
@@ -400,6 +404,7 @@ export default class FileTree extends View {
     if (this.loading) { this.again = true; return; }
     const ctx = this.ctx;
     this.loading = true; this.limited = false;
+    const began = Date.now();
     cx.spawn(async (cx) => {
       try {
         for (const path of ["", ...this.folders]) {
@@ -414,7 +419,7 @@ export default class FileTree extends View {
       } catch (e) { if (this.current(ctx)) this.error = String(e?.message ?? e); }
       finally {
         if (this.current(ctx)) {
-          this.loading = false;
+          this.loading = false; this.last = Date.now(); this.cost = this.last - began;
           if (this.again) { this.again = false; this.refresh(cx); }
         }
         cx.notify();
@@ -454,12 +459,27 @@ export default class FileTree extends View {
     cx.spawn(async (cx) => {
       try {
         while (this.current(ctx)) {
-          const paths = await watchFolder(root);
+          this.watching = inDistro(root, this.on) ? distroWatch(root) : watchFolder(root);
+          const paths = await this.watching;
           if (!this.current(ctx)) return;
           this.changed(paths, cx);
         }
-      } catch { if (this.current(ctx)) this.watched = null; }
+      } catch (e) {
+        // Too big to watch in the distro: left to the timer.
+        if (this.current(ctx) && !/too many folders/.test(String(e))) this.watched = null;
+      }
     });
+  }
+
+  // Reads when something changed, else every 15 s (8 s on another machine). Nothing is read
+  // while Herdr isn't the active app; the first tick back reads at once. A read that took
+  // long isn't started again at once (`cost`), as an agent at work changes files all the time.
+  poll(cx) {
+    if (window()?.active === false) { this.away = true; return; }
+    if (this.away) { this.away = false; this.stale = true; }
+    const now = Date.now();
+    if (now - (this.last ?? 0) < (this.cost ?? 0) * 4) return;
+    if (this.stale || now - (this.last ?? 0) > (this.on ? THERE_EVERY : HERE_EVERY)) { this.stale = false; this.refresh(cx); }
   }
 
   changed(paths, cx) {
@@ -474,7 +494,7 @@ export default class FileTree extends View {
       for (const d of [...ancestors(rel), ""]) this.sizes.delete(d);
     }
     if (structural && !this.query) this.index = null;
-    this.refresh(cx);
+    this.stale = true;
   }
 
   toggle(path, cx) {
@@ -645,7 +665,7 @@ export default class FileTree extends View {
     const mode = this.config.activity, reads = mode === "reads and writes" || mode === "reads", writes = mode === "reads and writes" || mode === "writes";
     for (const e of fresh) {
       if (e.kind === "read" && reads) this.flash(e.paths ?? [], "purple", cx, e.paths?.length > 1 ? SEARCH_REVEAL : READ_REVEAL);
-      else if (e.kind === "write" && writes) { this.flash(e.paths ?? [], "orange", cx, READ_REVEAL); if (this.unwatched()) this.refresh(cx); }
+      else if (e.kind === "write" && writes) this.flash(e.paths ?? [], "orange", cx, READ_REVEAL);
       else if (e.kind === "mention") this.reveal(e.paths ?? [], cx);
       else if (e.kind === "bash-start") this.bashStarts.set(e.id, e.at);
       else if (e.kind === "bash-end" && writes) {
@@ -666,17 +686,17 @@ export default class FileTree extends View {
     cx.notify();
   }
 
-  // In WSL mode watchFolder never fires for folders inside the distro.
+  // A folder inside the WSL distro: its watcher restarts after every change and can miss Bash's
+  // writes in between, so what Bash changed is asked of the disk.
   unwatched() { return Boolean(settings()?.wsl && !this.on && this.root && !this.root.startsWith("/mnt/")); }
 
-  // What Bash changed while it ran, asked of the disk where no folder watch fires.
+  // What Bash changed while it ran, from the files' modification times.
   bashWrites(start, end, cx) {
     const ctx = this.ctx, root = this.root;
     cx.spawn(async (cx) => {
       const r = await exec("find", [root, "-path", "*/.git", "-prune", "-o", "-path", "*/node_modules", "-prune", "-o",
         "-type", "f", "-newermt", `@${((start - 1000) / 1000).toFixed(3)}`, "-print"], { timeout: 5000 }).catch(() => null);
       if (!this.current(ctx)) return;
-      this.refresh(cx);
       const paths = (r?.stdout ?? "").split("\n").filter((p) => {
         const rel = p && relTo(root, p);
         return rel && !this.isIgnored(rel);
@@ -694,11 +714,10 @@ export default class FileTree extends View {
     if (!this.related(e.cwd)) return;
     const a = e.actions?.[e.actions.length - 1];
     if (!a) return;
-    this.chip = { label: e.actions.map((x) => x.label).join(" · "), tone: a.tone, state: e.state, detail: e.detail ?? "", at: e.at };
     if (e.state !== "running") {
       this.branchFlash = { tone: a.tone, at: Date.now() };
       if (e.paths?.length) this.flash(e.paths, "green", cx, READ_REVEAL);
-      this.refresh(cx);
+      this.stale = true;
     }
   }
 
@@ -749,7 +768,6 @@ export default class FileTree extends View {
       if (age >= TINT_MS) { this.flashes.delete(p); dirty = true; }
       else if (age >= FLASH_MS && age < FLASH_MS + 1000) dirty = true;
     }
-    if (this.chip && now - this.chip.at > (this.chip.state === "running" ? RUNNING_MS : CHIP_MS)) { this.chip = null; dirty = true; }
     if (this.branchFlash && now - this.branchFlash.at > FLASH_MS) { this.branchFlash = null; dirty = true; }
     if (this.showSize && this.view === "tree") this.pumpSizes(cx);
     // Recent shows "4m ago"-style times; refresh them twice a minute, only while shown.
@@ -777,6 +795,8 @@ export default class FileTree extends View {
   }
 
   // ── preview and opening ──────────────────────────────────────────────────────────────
+  close() { this.watching?.cancel?.(); }
+
   closePreview() {
     this.code?.release();
     this.code = null; this.md = null; this.file = null; this.fileError = null;
@@ -997,19 +1017,6 @@ export default class FileTree extends View {
         .child(div().flex_1().min_w(0).truncate().text_right().child(b?.upstream ?? "")));
   }
 
-  // Local patch: only the agent's git chip ("✓ committed"); the selected path is not shown.
-  footer(t) {
-    const c = this.chip, tone = tones(t);
-    if (!c) return null;
-    const color = c.state === "failed" ? tone.red : tone[c.tone] ?? t.accent;
-    const hash = c.state === "done" ? c.detail.split(" ")[0] : "";
-    return h_flex().h(24).flex_none().px(10).gap(8).items_center().text_size(11).border_t(1).border_color(t.border)
-      .child(div().flex_1())
-      .when(Boolean(c), (el) => el.child(h_flex().flex_none().gap(4).items_center().text_color(color)
-        .child(div().when(c.state === "running", (d) => d.font_semibold().loop("opacity", { from: 0.4, to: 1, period: 1000 })).child(c.state === "running" ? `${c.label}…` : c.state === "done" ? `✓ ${c.label}` : c.label))
-        .when(Boolean(hash), (d) => d.child(div().text_color(t.dim).child(hash)))));
-  }
-
   renderMenu(cx) {
     const t = theme(), m = this.menu, R = frameLook().radius;
     const close = () => closeOverlay(props().overlay);
@@ -1118,7 +1125,6 @@ export default class FileTree extends View {
         .child(Scrollbar.vertical("ft-rows").viewport_from_layout().absolute().inset_0())
         .when(Boolean(note), (el) => el.child(div().absolute().top(4).left(0).right(0).px(10).text_size(12).text_color(t.dim).child(note))))
       .when(this.limited, (el) => el.child(div().px(10).py(3).text_size(11).text_color(t.dim).child(`Folders show their first ${PER_FOLDER} entries`)))
-      .when(Boolean(this.hits?.length >= FIND_LIMIT), (el) => el.child(div().px(10).py(3).text_size(11).text_color(t.dim).child(`First ${FIND_LIMIT} matches · Enter jumps to the selected one`)))
-      .when(Boolean(this.chip), (el) => el.child(this.footer(t)));
+      .when(Boolean(this.hits?.length >= FIND_LIMIT), (el) => el.child(div().px(10).py(3).text_size(11).text_color(t.dim).child(`First ${FIND_LIMIT} matches · Enter jumps to the selected one`)));
   }
 }
