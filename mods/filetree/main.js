@@ -613,17 +613,27 @@ export default class FileTree extends View {
       }
       const dir = `${base}/.local/state/herdr-filetree`;
       try { await exec("mkdir", ["-p", dir]); } catch {}
+      const file = `${dir}/activity.jsonl`;
+      // In WSL mode watchFolder never fires for changes inside the distro, so poll (a read is ~10 ms).
+      if (settings()?.wsl) {
+        let last = null;
+        for (;;) {
+          await cx.sleep(300);
+          const text = await readTextFile(file).catch(() => null);
+          if (text && text !== last) { last = text; await this.readActivity(file, cx, text); }
+        }
+      }
       try {
         for (;;) {
           await watchFolder(dir);
-          await this.readActivity(`${dir}/activity.jsonl`, cx);
+          await this.readActivity(file, cx);
         }
       } catch {}
     });
   }
 
-  async readActivity(file, cx) {
-    const text = await readTextFile(file).catch(() => null);
+  async readActivity(file, cx, text) {
+    text ??= await readTextFile(file).catch(() => null);
     if (!text) return;
     const fresh = [];
     for (const line of text.split("\n")) {
@@ -635,12 +645,13 @@ export default class FileTree extends View {
     const mode = this.config.activity, reads = mode === "reads and writes" || mode === "reads", writes = mode === "reads and writes" || mode === "writes";
     for (const e of fresh) {
       if (e.kind === "read" && reads) this.flash(e.paths ?? [], "purple", cx, e.paths?.length > 1 ? SEARCH_REVEAL : READ_REVEAL);
-      else if (e.kind === "write" && writes) this.flash(e.paths ?? [], "orange", cx, READ_REVEAL);
+      else if (e.kind === "write" && writes) { this.flash(e.paths ?? [], "orange", cx, READ_REVEAL); if (this.unwatched()) this.refresh(cx); }
       else if (e.kind === "mention") this.reveal(e.paths ?? [], cx);
       else if (e.kind === "bash-start") this.bashStarts.set(e.id, e.at);
       else if (e.kind === "bash-end" && writes) {
         const start = this.bashStarts.get(e.id) ?? e.at - 5000;
         this.bashStarts.delete(e.id);
+        if (this.unwatched()) { this.bashWrites(start, e.at, cx); continue; }
         // The folder watch reports Bash's writes a moment later; take what changed while it ran.
         cx.timer.after(1200, (cx) => {
           const paths = new Set();
@@ -653,6 +664,25 @@ export default class FileTree extends View {
       } else if (e.kind === "git") this.gitEvent(e, cx);
     }
     cx.notify();
+  }
+
+  // In WSL mode watchFolder never fires for folders inside the distro.
+  unwatched() { return Boolean(settings()?.wsl && !this.on && this.root && !this.root.startsWith("/mnt/")); }
+
+  // What Bash changed while it ran, asked of the disk where no folder watch fires.
+  bashWrites(start, end, cx) {
+    const ctx = this.ctx, root = this.root;
+    cx.spawn(async (cx) => {
+      const r = await exec("find", [root, "-path", "*/.git", "-prune", "-o", "-path", "*/node_modules", "-prune", "-o",
+        "-type", "f", "-newermt", `@${((start - 1000) / 1000).toFixed(3)}`, "-print"], { timeout: 5000 }).catch(() => null);
+      if (!this.current(ctx)) return;
+      this.refresh(cx);
+      const paths = (r?.stdout ?? "").split("\n").filter((p) => {
+        const rel = p && relTo(root, p);
+        return rel && !this.isIgnored(rel);
+      });
+      if (paths.length) this.flash(paths.slice(0, 60), "orange", cx, READ_REVEAL);
+    });
   }
 
   related(cwd) {
