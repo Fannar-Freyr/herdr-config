@@ -1,9 +1,14 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, focused, exec } from "herdr";
+import { spaces, theme, run, window, keys, focused, exec, nextCommand, settings } from "herdr";
+import { AgentAlerts } from "./notify.js";
+import { SpaceLayouts } from "./space-layouts.js";
+import { PullRequest } from "./pr.js";
 
 // What a machine is called on screen; its real name (for hc and addresses) stays.
 const machineLabel = (m) => ({ localhost: "WSL" })[m] ?? m;
+// In WSL mode this computer is the distro.
+const localLabel = () => (settings()?.wsl ? "WSL" : "This computer");
 
 // The custom palette mod, else Herdr's own.
 const PALETTE = "mod.open:palette";
@@ -12,7 +17,20 @@ export default class WorkspaceStatus extends View {
   init(_props, cx) {
     this.git = null;
     this.key = null;
-    cx.timer.every(3000, (cx) => { if (window()?.visible !== false) this.refresh(cx); });
+    this.pr = new PullRequest();
+    // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
+    this.chip = null; this.chipSeq = 0;
+    this.fx = {}; this.fxSeq = 0;
+    cx.timer.every(3000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), spaces().find(s => s.active)?.branch, cx); } });
+    // Lives here because the status bar is always on screen.
+    this.alerts = new AgentAlerts();
+    // Space layout profiles: asked for by the palette, the sidebar and my-worktree.
+    this.layouts = new SpaceLayouts();
+    this.layouts.start(cx);
+    cx.timer.every(1000, (cx) => { this.alerts.tick(cx); this.layouts.take(cx); });
+    cx.spawn(async (cx) => {
+      for (;;) this.layouts.command(await nextCommand(), cx);
+    });
   }
 
   // The focused terminal's folder in the shown space, else the space's own.
@@ -63,23 +81,106 @@ export default class WorkspaceStatus extends View {
     return key ? `${key}  commands` : "commands";
   }
 
+  // Runs `fn` after `ms`, then redraws.
+  later(cx, ms, fn) { cx.timer.after(ms, (cx) => { fn(); cx.notify(); }); }
+
+  // A one-shot effect on a part of the chips. Its stage goes 0 (drawn at rest, so the native
+  // transition has a start), 1 (moved: the transition runs), 2 (back: a spring settles), then
+  // it's dropped. Each effect has its own element ids, so a new one starts fresh.
+  effect(cx, name, extra = {}) {
+    const e = { n: ++this.fxSeq, stage: 0, ...extra };
+    this.fx[name] = e;
+    this.later(cx, 34, () => { if (this.fx[name] === e) e.stage = 1; });
+    this.later(cx, 190, () => { if (this.fx[name] === e) e.stage = 2; });
+    this.later(cx, 1000, () => { if (this.fx[name] === e) delete this.fx[name]; });
+  }
+
+  // Compares the PR with what the chips show and starts the motion for what changed: a new
+  // PR slides in, a gone one slides out (its chips are kept until then), and a changed part
+  // hops, or, for CI, cross-fades and sends out a ring.
+  motion(cx) {
+    const p = this.pr.data?.url ? this.pr.data : null, c = this.chip;
+    if (p && (!c || c.data.url !== p.url)) {
+      const chip = { data: p, id: ++this.chipSeq, shown: false };
+      this.chip = chip; this.fx = {};
+      this.later(cx, 34, () => { chip.shown = true; });
+    } else if (p) {
+      const old = c.data, ci = (d) => (d.state === "OPEN" ? d.ci?.state ?? null : null);
+      c.leaving = false;
+      if (old.state !== p.state || old.draft !== p.draft) this.effect(cx, "state");
+      if (ci(old) !== ci(p)) this.effect(cx, "ci", { from: ci(old) });
+      if ((p.unresolved ?? 0) > (old.unresolved ?? 0)) this.effect(cx, "threads");
+      if (p.reviewing && !old.reviewing) this.effect(cx, "copilot");
+      c.data = p;
+    } else if (c && !c.leaving) {
+      c.leaving = true;
+      this.later(cx, 320, () => { if (this.chip === c && c.leaving) this.chip = null; });
+    }
+  }
+
+  // Wraps a part that hops when its effect runs.
+  hop(name, el) {
+    const e = this.fx[name];
+    return div().id(`${name}-hop-${e?.n ?? 0}`).relative().flex_none().top(e?.stage === 1 ? -5 : 0)
+      .spring("top", { response: 260, damping: 0.5 }).child(el);
+  }
+
+  // Local patch: the branch's PR (pr.js). Draft/ready (merged/closed: only that), the CI dot,
+  // Copilot while it reviews, unresolved review threads. A click opens the PR. Animated by
+  // `motion` (above).
+  prChips(t) {
+    const c = this.chip, p = c.data, open = p.state === "OPEN";
+    const look = !open ? (p.state === "MERGED" ? ["pr-merged", t.ansi5, "merged"] : ["pr-closed", t.ansi1, "closed"])
+      : p.draft ? ["pr-draft", t.dim, "draft"] : ["pr-open", t.ansi2, "ready for review"];
+    const ci = open ? p.ci : null;
+    const tint = { passed: t.ansi2, running: t.ansi3, failed: t.ansi1 };
+    const dot = ci && tint[ci.state];
+    const ciTip = ci && (ci.state === "failed" ? `${ci.failed} of ${ci.total} checks failed` : ci.state === "running" ? `${ci.running} of ${ci.total} checks running` : `All ${ci.total} checks passed or skipped`);
+    const icon = (name) => svg(`mods/my-status/icons/${name}.svg`).size(13).flex_none();
+    // CI: the new color under a dot of the old one that fades out, and a ring that grows
+    // from the dot and fades.
+    const fx = this.fx.ci, went = fx && fx.stage > 0, was = fx?.from && tint[fx.from];
+    const ring = 26, out = (ring - 8) / 2;
+    const ciDot = dot && div().id("pr-ci").relative().size(8).flex_none().tooltip(ciTip)
+      .child(div().id(`pr-ci-dot-${ci.state}`).absolute().top(0).left(0).size(8).rounded(4).bg(dot)
+        .when(ci.state === "running", (d) => d.loop("opacity", { from: 0.35, to: 1, period: 1100 })))
+      .when(Boolean(was), (el) => el.child(div().id(`pr-ci-was-${fx.n}`).absolute().top(0).left(0).size(8).rounded(4).bg(was)
+        .opacity(went ? 0 : 1).transition("opacity", { duration: 650, easing: "ease-out" })))
+      .when(Boolean(fx), (el) => el.child(div().id(`pr-ci-ring-${fx.n}`).absolute().rounded_full().border(1.5).border_color(dot)
+        .w(went ? ring : 8).h(went ? ring : 8).left(went ? -out : 0).top(went ? -out : 0).opacity(went ? 0 : 0.9)
+        .transition("width", { duration: 750, easing: "ease-out" }).transition("height", { duration: 750, easing: "ease-out" })
+        .transition("left", { duration: 750, easing: "ease-out" }).transition("top", { duration: 750, easing: "ease-out" })
+        .transition("opacity", { duration: 750, easing: "ease-in" })));
+    // The whole group rises in on arrival and sinks out when the PR goes.
+    const up = c.shown && !c.leaving;
+    return h_flex().id(`pr-${c.id}`).relative().top(up ? 0 : 9).opacity(up ? 1 : 0)
+      .spring("top", { response: 420, damping: 0.62 }).transition("opacity", { duration: c.leaving ? 220 : 320, easing: "ease-out" })
+      .gap(8).items_center().cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => cx.open_url(p.url))
+      .child(this.hop("pr-state", h_flex().id("pr-state").gap(4).items_center().text_color(look[1]).tooltip(`PR #${p.number}: ${look[2]}`).child(icon(look[0])).child(div().text_color(t.muted).child(`#${p.number}`))))
+      .when(Boolean(ciDot), (el) => el.child(ciDot))
+      .when(open && p.reviewing, (el) => el.child(this.hop("pr-copilot", div().id("pr-copilot").flex_none().tooltip("Copilot is reviewing")
+        .child(icon("copilot").text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 })))))
+      .when(open && p.unresolved > 0, (el) => el.child(this.hop("pr-threads", h_flex().id("pr-threads").gap(4).items_center().text_color(t.foreground)
+        .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
+        .child(icon("comment")).child(String(p.unresolved)))));
+  }
+
   render(cx) {
     const t = theme();
     const space = spaces().find(s => s.active);
     const at = this.where();
     if ((at ? JSON.stringify(at) : null) !== this.key) this.refresh(cx);
-    const list = agents();
-    const needs = list.filter(a => a.status === "blocked").length;
+    this.pr.tick(at, space?.branch, cx, true);
+    this.motion(cx);
     const g = this.git;
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
-    return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
-      .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : "This computer"))
+    return h_flex().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+      .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : localLabel()))
       .when(Boolean(space?.branch), el => el.child(h_flex().gap(10).items_center()
         .child(label("branch", space.branch))
-        .when(Boolean(g?.changed), el => el.child(div().text_color(t.foreground).child(`${g.changed} changed`)))
-        .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))))
-      .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
-        .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
+        .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
+        .when(Boolean(this.chip), el => el.child(this.prChips(t)))))
       .child(div().flex_1())
       .child(div().id("palette").text_color(t.dim).cursor_pointer().hover(s => s.text_color(t.muted))
         .on_click(() => (keys().some((k) => k.action === PALETTE) ? run("mod.open", { name: "palette" }) : run("app.palette")))

@@ -6,7 +6,7 @@
 // folder, answers once and keeps no session. What it is sent is the diff of what is about to
 // be committed, so whatever is in that diff goes to the program's provider.
 
-import { exec, home } from "herdr";
+import { exec, home, settings } from "herdr";
 import { READ } from "./git.js";
 
 // Who can write, and with which model. The first is the default. A model's name is the
@@ -129,7 +129,7 @@ export async function write(who, text) {
     // No tools, no MCP servers, no commands, no session kept.
     : ["-p", text, "--model", who.model, "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"];
   try {
-    const r = await exec(who.tool, args, { cwd: home(), timeout: TIMEOUT });
+    const r = await exec(who.tool, args, { cwd: settings()?.wsl ? undefined : home(), timeout: TIMEOUT });
     const message = clean(r.stdout);
     if (r.code !== 0 || !message) {
       const said = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean).pop();

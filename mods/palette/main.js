@@ -2,18 +2,46 @@
 // so held arrow keys stay smooth. "Browse themes…" lists every theme with a
 // sample beside it; resting on one shows it on the whole app, Enter keeps it,
 // Esc puts the old one back.
+//
+// Themes in themes-library/ (beside themes/) are listed too. Herdr's Settings
+// draws every theme in themes/ and gives up past a few dozen, so the library
+// keeps the rest out of its sight: previewing or picking one copies it into
+// themes/, moving on removes that copy again, and each time the palette opens
+// it removes library copies that no layout uses.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import {
   commands, keys, spaces, layouts, themes, settings, run, theme, props, closeOverlay,
-  notify, window as appWindow,
+  notify, window as appWindow, appHome, shared, setShared,
 } from "herdr";
+import * as fs from "fs/promises";
 
 const ROW = 34;
 const SHOWN = 11;
 const PREVIEW_MS = 450;
 const RECENT = 6;
+const LIBRARY = "themes-library";
+const PRESETS = ["graphite", "ink", "moss", "paper"];
+
+const folder = (sub) => `${appHome()}/${sub}`;
+// The two kinds sit far apart (dark below 0.07, light above 0.6).
+function luminance(hex) {
+  const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+}
+// A library file as themes() gives a theme, with the raw colors standing in for the derived ones.
+function libraryTheme(name, text) {
+  const f = JSON.parse(text);
+  const ansi = Object.fromEntries((f.ansi ?? []).map((c, i) => [`ansi${i}`, c]));
+  return { name, light: luminance(f.background) > 0.3, colors: { ...ansi, ...f, ...(f.colors ?? {}) }, text };
+}
+// Space layout profiles are built by my-status (space-layouts.js), which outlives the palette.
+function askLayouts(op, more = {}) {
+  setShared("spaceLayouts.request", { id: `${Date.now()}-${Math.random()}`, at: Date.now(), op, ...more });
+  run("my-status.space-layouts");
+}
+const sleep = (cx, ms) => new Promise((resolve) => cx.timer.after(ms, () => resolve()));
 
 // Commands that need a target, only make sense from a key, or have their own entries below.
 const SKIP = new Set([
@@ -97,7 +125,74 @@ export default class Palette extends View {
     this.commandInput = this.makeInput("Run a command, go to a space or tab…");
     this.input = this.commandInput;
     this.filter();
+    this.library = null;
+    this.installed = new Set();
     cx.timer.after(600, () => this.input.focus());
+    cx.spawn(async (cx) => {
+      this.library = await this.loadLibrary();
+      if (this.mode === "themes") {
+        this.buildThemes();
+        cx.notify();
+      }
+      await this.sweep();
+    });
+  }
+
+  async loadLibrary() {
+    const lib = new Map();
+    let files = [];
+    try { files = await fs.readdir(folder(LIBRARY)); } catch { return lib; }
+    await Promise.all(files.filter((f) => f.endsWith(".json")).map(async (f) => {
+      const name = f.slice(0, -5);
+      try { lib.set(name, libraryTheme(name, await fs.readFile(`${folder(LIBRARY)}/${f}`, "utf8"))); } catch {}
+    }));
+    return lib;
+  }
+
+  // Removes unedited library copies from themes/ that no layout or setting names.
+  async sweep() {
+    const s = settings();
+    const used = new Set([s.theme, s.theme_light, s.theme_dark].filter(Boolean));
+    const files = [`${folder("")}settings.json`];
+    for (const sub of ["layouts", "layouts/.state"]) {
+      try { files.push(...(await fs.readdir(folder(sub))).filter((f) => f.endsWith(".json")).map((f) => `${folder(sub)}/${f}`)); } catch {}
+    }
+    for (const file of files) {
+      try {
+        for (const m of (await fs.readFile(file, "utf8")).matchAll(/"theme"\s*:\s*("[^"]*"|\{[^}]*\})/g)) {
+          for (const q of m[1].matchAll(/"([^"]*)"/g)) used.add(q[1]);
+        }
+      } catch {}
+    }
+    let installed = [];
+    try { installed = await fs.readdir(folder("themes")); } catch {}
+    for (const f of installed) {
+      const name = f.slice(0, -5);
+      const lib = this.library?.get(name);
+      if (!f.endsWith(".json") || !lib || used.has(name) || this.installed.has(name) || name === this.applied || name === this.original) continue;
+      try { if ((await fs.readFile(`${folder("themes")}/${f}`, "utf8")) === lib.text) await fs.unlink(`${folder("themes")}/${f}`); } catch {}
+    }
+  }
+
+  // Copies a library theme into themes/ and waits for Herdr to load it.
+  async install(name, cx) {
+    if (themes().some((t) => t.name === name)) return true;
+    const lib = this.library?.get(name);
+    if (!lib) return false;
+    try { await fs.writeFile(`${folder("themes")}/${name}.json`, lib.text); } catch { return false; }
+    this.installed.add(name);
+    for (let i = 0; i < 60; i++) {
+      if (themes().some((t) => t.name === name)) return true;
+      await sleep(cx, 50);
+    }
+    return false;
+  }
+
+  // Removes a copy this palette made, unless it's showing or was there before.
+  drop(name) {
+    if (!this.installed.has(name) || name === this.applied || name === this.original) return;
+    this.installed.delete(name);
+    fs.unlink(`${folder("themes")}/${name}.json`).catch(() => {});
   }
 
   close() {
@@ -138,7 +233,25 @@ export default class Palette extends View {
       const id = e.id ?? idOf(e.command, e.args);
       out.push({ ...e, id, key: bound.get(id), hay: `${e.title} ${e.about ?? ""} ${e.command ?? ""}`.toLowerCase() });
     };
-    add({ id: "themes", title: "Browse themes…", about: "Preview the installed themes and pick one", pick: (cx) => this.enterThemes(cx) });
+    add({ id: "themes", title: "Browse themes…", about: "Preview the installed and library themes and pick one", pick: (cx) => this.enterThemes(cx) });
+    add({ id: "filetree-split", title: "Open file tree", about: "The filetree mod, in a new pane right of the focused one", pick: () => { this.dismiss(); run("pane.split", { direction: "right", mod: "filetree" }); } });
+    add({ id: "icosahedron-split", title: "Icosahedron", about: "A flat-shaded icosahedron in a new pane right of the focused one; click it to spin", pick: () => { this.dismiss(); run("pane.split", { direction: "right", mod: "icosahedron" }); } });
+    add({ id: "showcase-tab", title: "GPUI showcase", about: "Live charts and native motion: what the app draws that a terminal can't, in a new tab", pick: () => { this.dismiss(); run("tab.new", { name: "Showcase", mod: "showcase" }); } });
+    const lay = shared("spaceLayouts.profiles");
+    for (const name of lay?.names ?? []) {
+      add({ id: `layout-apply:${name}`, title: `Space layout: ${name}`, about: `${name === lay.default ? "The default. " : ""}Builds it in this tab if it's a lone shell, else in a new tab`,
+        pick: () => { askLayouts("apply", { name }); this.dismiss(); } });
+    }
+    for (const name of lay?.names ?? []) {
+      add({ id: `layout-here:${name}`, title: `Space layout: Apply ${name} here`, about: "Rebuilds this tab as it, in place; Copilot sessions in it resume",
+        pick: () => { askLayouts("here", { name }); this.dismiss(); } });
+    }
+    add({ id: "layout-save", title: "Space layout: Save this tab as…", about: "Its panes and their sizes, as a profile", pick: (cx) => this.enterSave(cx) });
+    for (const name of lay?.names ?? []) {
+      if (name === lay.default) continue;
+      add({ id: `layout-default:${name}`, title: `Space layout: Make "${name}" the default`, about: "For New space and New worktree in the sidebar",
+        pick: () => { askLayouts("default", { name }); this.dismiss(); } });
+    }
     for (const c of all) {
       if (SKIP.has(c.name) || (!mac && MAC_ONLY.has(c.name)) || c.args.some((a) => a.required)) continue;
       add({ title: titleOf(c.name), about: c.about, command: c.name, args: {} });
@@ -160,6 +273,7 @@ export default class Palette extends View {
   }
 
   filter() {
+    if (this.mode === "save") return this.saveChoices();
     const q = this.input.value().trim().toLowerCase();
     const src = this.mode === "themes" ? this.themeEntries : this.entries;
     if (!q) {
@@ -183,6 +297,26 @@ export default class Palette extends View {
     this.top = 0;
   }
 
+  enterSave(cx) {
+    this.mode = "save";
+    this.input = this.makeInput("Name this layout, e.g. dev");
+    this.filter();
+    cx.notify();
+  }
+
+  // What's typed as a new name, then the saved ones it matches, to replace.
+  saveChoices() {
+    const name = this.input.value().trim();
+    const names = shared("spaceLayouts.profiles")?.names ?? [];
+    const q = name.toLowerCase();
+    this.list = [
+      ...(name ? [{ id: "save", title: `Save as "${name}"`, about: names.includes(name) ? "Replaces it" : "A new profile", save: name }] : []),
+      ...names.filter((n) => n !== name && n.toLowerCase().includes(q)).map((n) => ({ id: `save:${n}`, title: `Replace "${n}"`, about: "Saves this tab over it", save: n })),
+    ];
+    this.at = 0;
+    this.top = 0;
+  }
+
   reveal() {
     if (this.at < this.top) this.top = this.at;
     if (this.at >= this.top + SHOWN) this.top = this.at - SHOWN + 1;
@@ -202,8 +336,8 @@ export default class Palette extends View {
     const g = ++this.gen;
     const t = this.list[this.at]?.theme;
     if (!t) return;
-    cx.timer.after(PREVIEW_MS, () => {
-      if (g === this.gen && this.mode === "themes") this.preview(t);
+    cx.timer.after(PREVIEW_MS, (cx) => {
+      if (g === this.gen && this.mode === "themes") this.preview(t, cx);
     });
   }
 
@@ -217,7 +351,19 @@ export default class Palette extends View {
     this.dark = !!settings().dark;
     this.original = this.currentTheme();
     this.applied = this.original;
-    const all = themes();
+    this.input = this.makeInput("Browse themes…");
+    this.buildThemes();
+    cx.notify();
+  }
+
+  // Installed themes and the library's, this appearance's first; keeps the highlighted one.
+  buildThemes() {
+    const keep = this.list?.[this.at]?.theme?.name ?? this.original;
+    const installed = themes();
+    const names = new Set(installed.map((t) => t.name));
+    const rank = (t) => (PRESETS.includes(t.name) ? PRESETS.indexOf(t.name) : PRESETS.length);
+    const all = [...installed, ...[...(this.library?.values() ?? [])].filter((t) => !names.has(t.name))]
+      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     const mine = all.filter((t) => t.light !== this.dark);
     const other = all.filter((t) => t.light === this.dark);
     this.themeEntries = [...mine, ...other].map((t) => ({
@@ -227,31 +373,40 @@ export default class Palette extends View {
       hay: `${t.name.replace(/-/g, " ")} ${t.name}`.toLowerCase(),
       theme: t,
     }));
-    this.input = this.makeInput("Browse themes…");
     this.filter();
-    this.at = Math.max(0, this.list.findIndex((e) => e.theme.name === this.original));
+    this.at = Math.max(0, this.list.findIndex((e) => e.theme.name === keep));
     this.reveal();
-    cx.notify();
   }
 
   leaveThemes() {
-    this.revert();
+    if (this.mode === "themes") this.revert();
     this.mode = "commands";
     this.input = this.commandInput;
     this.input.focus();
     this.filter();
   }
 
-  preview(t) {
+  preview(t, cx) {
     if (t.light === this.dark || this.applied === t.name) return;
-    run("app.theme", { name: t.name });
-    this.applied = t.name;
+    const g = this.gen;
+    cx.spawn(async (cx) => {
+      const ready = await this.install(t.name, cx);
+      if (!ready || g !== this.gen || this.mode !== "themes" || this.kept) return this.drop(t.name);
+      this.show(t.name);
+    });
+  }
+
+  show(name) {
+    const was = this.applied;
+    run("app.theme", { name });
+    this.applied = name;
+    this.drop(was);
   }
 
   revert() {
-    if (this.mode !== "themes" || this.kept || this.applied === this.original) return;
-    run("app.theme", { name: this.original });
-    this.applied = this.original;
+    if (this.mode !== "themes" || this.kept) return;
+    if (this.applied !== this.original) this.show(this.original);
+    for (const name of [...this.installed]) this.drop(name);
   }
 
   dismiss() {
@@ -262,10 +417,23 @@ export default class Palette extends View {
     if (!e) return;
     if (this.mode === "themes") {
       this.kept = true;
-      if (this.applied !== e.theme.name) run("app.theme", { name: e.theme.name });
-      if (e.theme.light === this.dark) {
-        notify({ title: `${e.title}: your ${e.about} theme`, body: `It shows when Herdr is in ${e.about} mode.`, timeout: 5000 });
-      }
+      const keep = () => {
+        if (e.theme.light === this.dark) {
+          run("app.theme", { name: e.theme.name });
+          notify({ title: `${e.title}: your ${e.about} theme`, body: `It shows when Herdr is in ${e.about} mode.`, timeout: 5000 });
+        } else if (this.applied !== e.theme.name) this.show(e.theme.name);
+        this.dismiss();
+      };
+      if (themes().some((t) => t.name === e.theme.name)) return keep();
+      cx.spawn(async (cx) => {
+        if (await this.install(e.theme.name, cx)) return keep();
+        notify({ title: `Couldn't install ${e.title}`, body: `Copying it from ${LIBRARY}/ into themes/ failed.`, timeout: 5000 });
+        this.dismiss();
+      });
+      return;
+    }
+    if (this.mode === "save") {
+      askLayouts("capture", { name: e.save });
       return this.dismiss();
     }
     if (e.pick) return e.pick(cx);
@@ -316,6 +484,7 @@ export default class Palette extends View {
   render() {
     const t = theme();
     const themesMode = this.mode === "themes";
+    const saveMode = this.mode === "save";
     const n = this.list.length;
     const sel = this.list[this.at];
     const kbd = (label) => div().flex_none().px(6).py(1).rounded(5).border_1().border_color(t.border).text_size(10.5).text_color(t.muted).child(label);
@@ -367,7 +536,7 @@ export default class Palette extends View {
         }
         cx.notify();
       })
-      .when(n === 0, (el) => el.child(div().px(10).py(8).text_color(t.dim).child("No matches")))
+      .when(n === 0, (el) => el.child(div().px(10).py(8).text_color(t.dim).child(saveMode ? "Type a name" : "No matches")))
       .children(this.list.slice(this.top, this.top + SHOWN).map(row));
 
     return v_flex()
@@ -387,16 +556,16 @@ export default class Palette extends View {
         }
         if (k === "down" || (ctrl && (k === "n" || k === "j"))) this.move(1, cx);
         else if (k === "up" || (ctrl && (k === "p" || k === "k"))) this.move(-1, cx);
-        else if (k === "backspace" && themesMode && !this.input.value()) this.leaveThemes();
+        else if (k === "backspace" && (themesMode || saveMode) && !this.input.value()) this.leaveThemes();
         else return;
         cx.stop_propagation();
         cx.notify();
       })
       .child(
         h_flex().items_center().gap(8)
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).child(themesMode ? "Themes" : "Commands"))
+          .child(div().text_size(15).font_semibold().text_color(t.foreground).child(themesMode ? "Themes" : saveMode ? "Save space layout" : "Commands"))
           .child(div().flex_1().text_size(11.5).text_color(t.dim).child(n ? `${this.at + 1} / ${n}` : ""))
-          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "↑↓ preview · Enter keep · Esc undo · ⌫ back" : "↑↓ move · Enter run · Esc close")),
+          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "↑↓ preview · Enter keep · Esc undo · ⌫ back" : saveMode ? "Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
       )
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)

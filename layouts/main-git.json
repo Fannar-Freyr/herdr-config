@@ -68,7 +68,7 @@
       },
       "min": 44,
       "max": 480,
-      "background": "chrome",
+      "background": "background",
       "resizable": false
     },
     {
@@ -131,7 +131,7 @@
                       "id": "files",
                       "type": "block",
                       "content": {
-                        "mod": "files"
+                        "mod": "filetree"
                       }
                     },
                     {

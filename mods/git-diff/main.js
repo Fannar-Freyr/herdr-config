@@ -18,7 +18,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, run, shared, setShared, nextCommand, checking, window as app } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, closeOverlay, run, shared, setShared, nextCommand, checking, window as app } from "herdr";
 import * as diff from "./diff.js";
 import * as review from "./review.js";
 import * as syntax from "./syntax.js";
@@ -71,6 +71,8 @@ const COLOR_CHARS = 18000;
 // Uncommitted files are read again when the folder changes, at most this often, and on a
 // timer on another machine, whose folder can't be watched.
 const TICK = 2000, THERE_EVERY = 8000;
+// The smallest the floating window (a local patch) can be dragged to.
+const FLOAT_MIN = { width: 480, height: 280 };
 const VIEWED_MOST = 800;
 
 const base = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -96,6 +98,18 @@ export default class GitDiff extends View {
       return;
     }
     this.tab = p.tab ?? null;
+    // Local patch: a floating window the Git panel opens on a double-click (props { float, tab,
+    // request, overlay }). It shows only its own request: no shared requests, no pane title,
+    // and it doesn't replace what the pane restores.
+    // The window has no size of its own (the panel opens it without one): this view sets it, from
+    // the size it was last dragged to, else the panel's `size`. The right edge, bottom edge and
+    // corner resize it; a double-click on the corner goes back to the panel's size.
+    if (p.float) {
+      let size = null;
+      try { size = JSON.parse(localStorage.getItem("floatSize") ?? "null"); } catch { /* none */ }
+      const start = p.size ?? { width: 980, height: 640 };
+      this.float = { overlay: p.overlay ?? null, start, w: size?.width ?? start.width, h: size?.height ?? start.height, drag: null };
+    } else this.float = null;
     this.pending = {};
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
@@ -103,11 +117,16 @@ export default class GitDiff extends View {
     this.mode = ["split", "unified"].includes(localStorage.getItem("mode")) ? localStorage.getItem("mode") : "auto";
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
     if (checking()) return;
-    // What it showed before the app was closed.
-    try {
-      const last = JSON.parse(localStorage.getItem("last") ?? "null");
-      if (last?.root && last?.source) this.take(last, cx);
-    } catch { /* nothing to restore */ }
+    if (this.float) {
+      if (p.request?.root && p.request?.source) this.take(p.request, cx);
+      cx.timer.after(60, () => this.handle.focus());
+    } else {
+      // What it showed before the app was closed.
+      try {
+        const last = JSON.parse(localStorage.getItem("last") ?? "null");
+        if (last?.root && last?.source) this.take(last, cx);
+      } catch { /* nothing to restore */ }
+    }
     cx.timer.every(TICK, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
       for (;;) {
@@ -121,7 +140,7 @@ export default class GitDiff extends View {
 
   // Something to remember, written at the next draw: after an `await`, `localStorage` may be
   // another copy's, the one that drew last.
-  remember(name, value) { this.pending[name] = value; }
+  remember(name, value) { if (!(this.float && name === "last")) this.pending[name] = value; }
 
   async close() {
     this.watched?.cancel?.();
@@ -650,6 +669,7 @@ export default class GitDiff extends View {
     return h_flex().id(id).flex_none().h(24).px(o.label ? 7 : 5).gap(4).items_center().rounded(6).text_size(11).tooltip(tip).cursor_pointer()
       .text_color(o.on ? t.foreground : t.muted).when(Boolean(o.on), (e) => e.bg(t.selected))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.command(name, cx); if (name !== "review-notes") this.handle.focus(); cx.notify(); })
       .when(Boolean(icon), (e) => e.child(svg(icon).size(13).flex_none()))
       .when(Boolean(o.label), (e) => e.child(div().child(o.label)));
@@ -671,7 +691,47 @@ export default class GitDiff extends View {
             .child(this.button(t, "gd-unified", ICON("unified"), "Show one column (S)", "unified", { label: "Unified", on: !side }))
             .child(this.button(t, "gd-split", ICON("split"), "Show side by side (S)", "split", { label: "Split", on: side }))
             .when(this.mode !== "auto", (x) => x.child(this.button(t, "gd-auto", null, "Choose the layout to fit the pane", "auto", { label: "Auto" }))))
-        .child(this.button(t, "gd-whole", compact ? null : ICON("whole"), this.whole ? "Show changes only (W)" : "Show the whole file (W)", "whole", { label: "Whole file", on: this.whole })));
+        .child(this.button(t, "gd-whole", compact ? null : ICON("whole"), this.whole ? "Show changes only (W)" : "Show the whole file (W)", "whole", { label: "Whole file", on: this.whole })))
+      .when(Boolean(this.float), (e) => e.child(h_flex().id("gd-close").flex_none().size(24).items_center().justify_center().rounded(6).cursor_pointer()
+        .text_size(15).text_color(t.muted).tooltip("Close (Esc)").hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.closeFloat(); })
+        .child("×")));
+  }
+
+  closeFloat() {
+    if (this.float?.overlay) closeOverlay(this.float.overlay);
+  }
+
+  // The floating window's resize handles: `x`/`y` say which way each one resizes.
+  grips(t) {
+    const f = this.float;
+    const grip = (id, x, y, place) => place(div().id(id).absolute())
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (x && y && e.click_count > 1) { f.w = f.start.width; f.h = f.start.height; this.remember("floatSize", JSON.stringify({ width: f.w, height: f.h })); cx.notify(); return; }
+        f.drag = { x, y, from: e.position, w: f.w, h: f.h };
+      });
+    return [
+      grip("gd-grip-right", true, false, (e) => e.top(0).bottom(14).right(0).w(6).cursor_ew_resize()),
+      grip("gd-grip-bottom", false, true, (e) => e.left(0).right(14).bottom(0).h(6).cursor_ns_resize()),
+      grip("gd-grip-corner", true, true, (e) => e.right(0).bottom(0).size(14).cursor_nwse_resize()),
+    ];
+  }
+
+  resizing(e, cx) {
+    const d = this.float?.drag;
+    if (!d) return;
+    if (d.x) this.float.w = Math.max(FLOAT_MIN.width, Math.round(d.w + e.position.x - d.from.x));
+    if (d.y) this.float.h = Math.max(FLOAT_MIN.height, Math.round(d.h + e.position.y - d.from.y));
+    cx.notify();
+  }
+
+  resized(cx) {
+    if (!this.float?.drag) return;
+    this.float.drag = null;
+    this.remember("floatSize", JSON.stringify({ width: this.float.w, height: this.float.h }));
+    cx.notify();
   }
 
   reviewBar(t) {
@@ -836,15 +896,21 @@ export default class GitDiff extends View {
     if (this.notes) return this.notes.render(cx);
     this.reviewState = this.reviewKey ? shared(this.reviewKey) : null;
     fit();
-    this.title(cx);
+    if (!this.float) this.title(cx);
     for (const [name, value] of Object.entries(this.pending)) localStorage.setItem(name, value);
     this.pending = {};
-    this.requests(cx);
+    if (!this.float) this.requests(cx);
     this.filePicked(cx);
-    this.arrived(cx);
+    if (!this.float) this.arrived(cx);
     const t = theme();
-    return v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
+    // Floating, a press the diff doesn't stop would drag the window: only the header drags it.
+    const stopDrag = (e) => (this.float ? e.on_mouse_down("left", (_e, cx) => cx.stop_propagation()) : e);
+    const f = this.float;
+    return v_flex().id("git-diff").when(!f, (e) => e.size_full()).when(Boolean(f), (e) => e.relative().w(f.w).h(f.h)).min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
+      .when(Boolean(f), (e) => e
+        .on_window_mouse_move((ev, cx) => this.resizing(ev, cx))
+        .on_window_mouse_up("left", (_ev, cx) => this.resized(cx)))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       // The mouse's side buttons: back to the file before, forward to the next one.
       .on_mouse_down("back", (_e, cx) => { this.command("prev", cx); cx.notify(); })
@@ -852,6 +918,7 @@ export default class GitDiff extends View {
       .on_key_down((e, cx) => {
         const m = e.modifiers ?? {};
         if (m.control || m.alt || m.platform) return;
+        if (this.float && e.key === "escape") { this.closeFloat(); cx.stop_propagation(); return; }
         const name = { j: "next", down: "next", k: "prev", up: "prev", v: "viewed", s: "mode", w: "whole", o: "edit", f: "files" }[e.key];
         if (!name) return;
         this.command(name, cx);
@@ -859,8 +926,8 @@ export default class GitDiff extends View {
         cx.notify();
       })
       .child(this.head(t))
-      .when(Boolean(this.reviewKey), (e) => e.child(this.reviewBar(t)))
-      .child(h_flex().flex_1().min_h(0).items_stretch()
+      .when(Boolean(this.reviewKey), (e) => e.child(stopDrag(div()).child(this.reviewBar(t))))
+      .child(stopDrag(h_flex().flex_1().min_h(0).items_stretch())
         .when(!this.narrow() && this.groups.length > 0, (e) => e.child(this.list(t)))
         .child(v_flex().flex_1().min_w(0).min_h(0)
           .child(this.bar(t))
@@ -868,6 +935,7 @@ export default class GitDiff extends View {
             .child(div().flex_1().min_w(0).text_size(11).text_color(t.ansi1).child(this.actionError))
             .child(div().id("gd-dismiss-error").cursor_pointer().text_color(t.muted).tooltip("Dismiss")
               .on_click((_e, cx) => { this.actionError = null; cx.notify(); }).child("×"))))
-          .child(div().flex_1().min_h(0).child(this.table(t)))));
+          .child(div().flex_1().min_h(0).child(this.table(t)))))
+      .when(Boolean(f), (e) => e.children(this.grips(t)));
   }
 }

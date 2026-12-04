@@ -1,0 +1,131 @@
+# Local setup notes
+
+## Themes
+
+- Add new themes to `themes-library/`, not `themes/`. Herdr's Settings draws every
+  theme in `themes/` and fails ("interrupted") with too many (85 broke it, 22 was fine).
+- `themes/` holds only Herdr's own (`atom-one-dark`, `win98`) and the themes layouts use.
+- The `palette` mod (Ctrl+Shift+P → Browse themes…) lists both folders. Previewing or
+  picking a library theme copies it into `themes/`. Each time the palette opens, it
+  removes unedited copies that no layout or setting names.
+
+## Spaces group menu and my-worktree
+
+- `mods/my-spaces`: a repo/folder group's `+` opens a Popover menu: "New space"
+  (`space.new` in the group's folder) and, for git repos only, "New worktree".
+- "New worktree" opens `mods/my-worktree` (a clone of the shipped worktree mod)
+  with `base: "default"`: it runs `git fetch <remote>`, then
+  `git worktree add --no-track -b <branch> <path> <remote>/<default>` (origin/HEAD,
+  else origin/main or origin/master). Without `base`, it behaves like the shipped mod
+  (branches from the checkout's HEAD). Herdr's right-click "New worktree" still uses
+  the shipped mod.
+
+## Agent notifications (Windows)
+
+- `mods/my-status/notify.js` (run every second from the status bar, which is always on
+  screen) watches `agents()`. While Herdr's window isn't active, an agent turning
+  `blocked`, or `working` -> `done`/`idle` (after 1.5s settle), runs
+  `mods/my-status/toast.ps1`: a silent native toast under Herdr's Start menu app ID
+  (its exe path), plus a taskbar flash. Sub-agents (no pane) are skipped. Returning
+  to Herdr clears the sent toasts (`toast.ps1 -Clear`).
+- Click: the `herdr-notify:` URL scheme (HKCU\Software\Classes, written by toast.ps1)
+  runs `open.ps1` via `conhost --headless`: SetForegroundWindow, then
+  `herdr-app do pane.focus --pane <id>`.
+- Herdr's own sound and in-app toast are unchanged.
+
+## Space layout profiles
+
+- `space-layouts.json` (here): `{ default, profiles: { name: tree } }`. Containers
+  `{type: row|column, weight, children}`; leaves `{weight, run?, name?}` (a shell,
+  `run` typed into it) or `{weight, mod, props?}`. Weights are shares of their container.
+- Engine: `mods/my-status/space-layouts.js` (the status bar is always shown).
+  Requests: `setShared("spaceLayouts.request", {id, at, op, ...})` +
+  `run("my-status.space-layouts")`; ops `apply`, `new-space {args}`, `capture`, `default`.
+  Also `my-status.layout-apply[:name]`, `layout-capture:name`, `layout-default:name`
+  (keys.json or `herdr-app do`). It publishes `spaceLayouts.profiles` ({default, names}).
+- Builds through the `herdr-app do` CLI (it returns new pane ids), types `run` with
+  `hc send`, then drags borders with `pane.resize` (shown tabs only), reading weights
+  back from WSL `~/.local/state/herdr-core/default/docs.json` (polled until the drag lands;
+  px per share is cached in my-status localStorage `scale:<profile>`). Capture reads the same file.
+- Op `here {name?, tab?, confirmed?}` (also `my-status.layout-here[:name]`) rebuilds the
+  shown tab in place: new tab, close the old one, `tab.move` to its index, keep its name.
+  Copilot sessions in the old tab are found via WSL `~/.copilot/session-state/<id>/inuse.<pid>.lock`
+  (pid under the terminal's foreground pid) and resumed with `--resume=<id>` in the layout's
+  `run: "copilot"` leaves, in order. Leftovers are parked per space in my-status localStorage
+  `parkedCopilot` and used by the next `apply`/`here` there (only if still free).
+  It asks first (confirm mod → `my-status.layout-confirm:<token>`) if a Copilot is mid-turn,
+  has no session found, or another agent / non-shell program would be closed.
+- Palette: "Space layout: <name>", "Space layout: Apply <name> here", "Save this tab as…",
+  "Make <name> the default". Sidebar group menu "New space"/"New worktree" use the default; other ways stay one shell.
+
+## Third-party mods: filetree, file-icons
+
+Copied from https://github.com/cybertron288/herdr-mods (commit 34e7c33, `filetree/mods/*`). Local patch in `filetree` (re-apply after updating): an "Open in VS Code" header button (`openInCode` in main.js, `vscode.svg`, config key `vscode`: `code` or `code-insiders`). Also: no folder-name header. The header shows only while previewing a file (back, file name, actions); the VS Code button and Tree/Recent tabs are `controls` passed to `summary(t, controls)` and sit at the end of the branch line (or the "no git repo" line). The footer shows only the agent's git chip (not the selected path). "Send to agent" (menu, `a`, preview `@`): the menu hands it to its pane via shared `filetree.send {owner, abs, n}` (the popup is gone by then), and `sendToAgent` pastes 120 ms after `pane.focus`, because pasting at once left the text in the filetree. The button opens the git top (or the shown folder) in VS Code on Windows, using `--folder-uri vscode-remote://wsl+<distro>/<path>` for WSL machines, with the distro taken from `wslpath -w /`. Open with `pane.split {"mod":"filetree"}` (place is `none`). Agent activity works with Copilot via WSL hooks (not part of the mod): `~/.copilot/hooks/herdr-filetree.json` runs `~/.copilot/hooks/herdr-filetree-bridge.ts` (bun), an adapted copy of the mod's Claude `bridge.ts`. It maps Copilot's `tool_input.path` / `tool_result.text_result_for_llm`, parses Grep/Bash hits from text, picks up apply_patch file lines, and writes to `HERDR_FILETREE_DIR=/mnt/c/Users/fannar.kristinsson/.local/state/herdr-filetree` because the mod watches the Windows `home()`. That folder must exist before the pane opens, or the mod's watch loop quits until the pane is reopened. Files changed by shell commands aren't flashed in WSL spaces, because the mod skips folder watching for remote roots.
+
+Opening it: the palette entry "Open file tree" (`mods/palette/main.js`, id `filetree-split`, splits right of the focused pane), and the top-right "Files" button, because the `main-git` layout's `panel-body` block `files` now holds `filetree` instead of the shipped `files` mod (the block id stays `files` so my-tabs' button and per-space panel memory still work).
+
+## git-panel tweaks
+
+`mods/git-panel/main.js` `head()`: no "Git Panel" title (the repo name leads), and the Graph/Refs tabs use the filetree's Tree/Recent style (icon, label only on the selected one, `t.selected` when on, no container background).
+
+The root (`render()`, id `git-panel`) has no `rounded(10)` or border: it sits in a pane/panel that already has one.
+
+`head()`: no folder-name row; the repo row (`git-head`, the repo picker) shows only when the folder has several repositories. The branch row (`git-branch-row`) is: branch picker, fetch/pull/push, spacer, Graph/Refs. Right-click on either row opens the repo menu.
+
+Changed-file rows (`file()`): a click only marks the row (`this.picked`, `t.selected`); a double-click (`o.twice`) runs `floatDiff()`, which opens `git-diff` as an overlay window (key `git-diff-float`, 980×640, replaced on the next double-click). `source()` holds what `show()` used to build. `show()` (the diff pane) is no longer called from rows.
+
+`mods/git-diff/main.js` float mode (`props.float`, `props.request` = the `take()` request): no "last" restore/remember, no shared `git-diff.open` listening, × button and Esc close it, and only the header drags the window (body, review bar and buttons stop left `mouse_down`).
+
+Resizing the float: the overlay API can't resize a window, so `floatDiff()` opens it without width/height (sized to content) and git-diff sizes its root (`this.float.w/h`). `grips()` adds right, bottom and corner handles (`on_window_mouse_move`/`on_window_mouse_up` follow the drag; minimum `FLOAT_MIN` 480×280). The size is saved in localStorage `floatSize`. The default is `FLOAT_DIFF` in git-panel (1150×900, passed as `props.size`); a double-click on the corner goes back to it. Left and top edges can't resize (a mod can't move its window).
+
+PR section (local addition, under Changes): `mods/git-panel/prs.js` reads, with one `gh api graphql` (two `search` aliases), open PRs `author:@me` ("Mine") and `user-review-requested:@me` ("Review": only requests to the user, not their teams; Dependabot left out with `-author:app/dependabot`), across GitHub, on the panel's machine (`this.on`). One read per machine is shared by every panel copy (module map); every 60 s, 20 s while a check runs, 3 min after a failed read, never while folded or while Herdr isn't the active app (the panel's `tick()` rule). Start reads inside `cx.spawn` (`prs.start` marks it, `prs.fetch` runs in the task): a host `exec` begun from a timer callback outside a task never went on. Rows: `pr-draft`/`pr-open` icon (copied from my-status), title (from GitHub's `titleHTML`, so gitmoji shortcodes like `:sparkles:` show as emoji; `plain()` drops tags and decodes entities), CI dot (rollup state), `repo #n · author (Review only) · age`, review decision (Review hides "Review required"); a click opens it in the browser. Header: fold chevron (`folded.prs`), Review/Mine tabs with counts (`prTab` in localStorage), refresh. Its own drag line above it (`prSplitter`, `prSplit` share of the panel, double-click resets); dragging it takes from Changes first, then the graph. `lower()` gets the panel's height minus the PR section.
+
+## Jump to the agent that needs you
+
+`ctrl-shift-j` (global) runs `my-agents.attention`. `mods/my-agents/main.js` sets `this.attention` at each draw: the pane of the first row in list order whose rank (with its sub-agents) is "Needs you" (blocked), else "Done". The command runs `pane.focus` on it, as a row click does; with none it shows a "No agent needs you" toast. It works in both sorts (priority and grouped), since both draw in `list` order.
+
+## Status bar PR info (my-status)
+
+- `mods/my-status/pr.js` (`PullRequest`) runs one `gh api graphql` in the space's folder on its machine. `{owner}` and `{repo}` are filled in by gh and must be passed with `-F`; the branch is passed as plain text with `-f`. It polls every 60s, every 20s while CI is running or Copilot is reviewing, and right away when the folder or branch changes.
+- Chips after the branch name:
+  - PR icon: draft (dim), ready (ansi2), merged (ansi5), closed (ansi1). Merged and closed PRs show only the icon.
+  - CI dot: ansi2 when checks pass or are skipped, ansi3 (pulsing) while running, ansi1 when failed.
+  - Pulsing Copilot icon while the `copilot-pull-request-reviewer` review request is pending.
+  - Comment icon with the count of unresolved review threads.
+  - Clicking a chip opens the PR in the browser.
+- Icons are in `mods/my-status/icons/` (`svg()` paths are relative to the config root, e.g. `mods/my-status/icons/copilot.svg`). The "N changed" and agent counts were removed on purpose.
+- If `gh` fails (PATH or auth), the chips silently show nothing.
+- `render()` calls `pr.tick(..., cx, true)`: `cx.notify()` throws during render ("This view could not be re-rendered"), so a key change from render must not notify.
+- Motion (`motion(cx)` in render, `effect`, `hop`, `later` in `main.js`), all native (`.spring`/`.transition`/`.loop`; only opacity, width, height, left, top can move, not color):
+  - `this.chip` holds what the chips show, kept while they slide out. A new PR URL gets a new `chip.id` (element id `pr-<id>`): drawn at `top 9, opacity 0`, then 34 ms later at `0, 1` so the spring/transition runs. When the PR goes away it sinks out and is dropped after 320 ms.
+  - CI state change: the new-color dot under an old-color dot that fades out (cross-fade), plus a ring (`rounded_full`, 1.5 px border) that grows 8 → 26 px and fades.
+  - Draft/ready/merged change, more unresolved threads, Copilot starting a review: that part hops 5 px up and springs back.
+  - Effects are one-shot: `stage` 0 (at rest, gives the transition a start), 1 at 34 ms, 2 at 190 ms, dropped at 1 s. Each has its own element ids (`…-<n>`), so a repeat starts fresh.
+
+## Pane keys (IJKL, like arrows)
+
+- `alt-j/i/k/l` move focus left/up/down/right (`pane.go`), and `alt-shift-j/i/k/l` swap panes the same way (`pane.swap`). `alt-h` and `alt-shift-h` are free. Backup: `keys.json.before-ijkl-<time>`.
+
+## Icosahedron mod
+
+`mods/icosahedron` (own mod): an icosahedron drawn with `PathBuilder.fill().add_polygon()` + `window.paint_path` (one layer per visible face, back to front, plus a 1 px translucent background-colored outline). Each of the 20 faces has its own solid color from the theme: `paints(t)` takes vivid, de-duplicated `ansi9..14`, `ansi1..6`, blends of neighboring bright ones, accent/working/done/blocked, padded with lighter tints, then assigns them so touching faces differ most (greedy over `ATTEMPTS` fixed shuffles; keep it cheap, `check` interrupts a slow render). Recomputed only when the palette changes. `SHADE` = how much faces turned from `LIGHT` darken. (Pearlescent gradients were tried and rejected.) Centering: paths are drawn in a `min(w,h)` square box that flex centers in the pane, with the shape's center at the box center (centering the projected outline instead made it wobble while spinning). No hint text. Orientation is a quaternion. It turns continuously (`IDLE` rad/s about a tilted upright axis, a frame every `IDLE_FRAME` = 33 ms); a click adds extra spin (`FLICK` rad/s about a slightly random near-upright axis, frames every `FRAME` = 16 ms) that decays (`DRAG`) back to idle. The timer is a deliberate exception to "animate natively" (no native 3D): `step` stops when `window()?.visible === false` (imported as `shown`, since the global `window` is GPUI's for `paint_path`) or when no render happened since the last frame (pane in a hidden tab/space); `render` restarts it via `go(cx)`. Opened from the palette entry "Icosahedron" (`icosahedron-split`, `pane.split` right).
+
+## GPUI showcase mod
+
+- `mods/showcase` (`main.js` view, `data.js` readers), opened as a tab from the palette ("GPUI showcase", `tab.new {name: "Showcase", mod: "showcase"}`).
+- Live data from the active space (focused terminal's folder, else the space's first terminal's, on `space.machine`): `/proc/stat` + `/proc/meminfo` every second, `git log --all --since=26 weeks ago` every 60 s, `gh run list` every 2 min. Git/CI fall back to seeded sample data (striped "sample data" pill) when there is too little real data.
+- Shows: gradient hero with drifting blobs and a shimmer (`loop`), KPI tiles that lift on hover (`spring("top")`) with sparklines, a CPU area chart that slides each new sample in natively (new id, `left` step → 0 with a linear transition) with an 8 s average and least-squares trend and a spring-following crosshair, a memory gauge (`arc_to`, oklab gradient), per-core bars (height transitions), a commit heatmap and weekly bars with staggered entrances and a trendline, a CI duration scatter (IQR band, median, trend; dots rain in, hovered dot springs bigger, click opens the run), an agents donut, and a native motion gallery.
+- Ticks only while drawn and the window is shown (same pattern as the icosahedron).
+- `on_size_change` sizes and mouse positions are window px: divide by `settings().zoom` before using them as path coordinates.
+- Gotcha: create `mod.json` (with `"place": "none"`) before `main.js`. A new mod hot-loaded without it was added as a block to the active layout (`layouts/main-git.json`), which had to be removed by hand.
+
+## WSL mode (Settings › Machines › This computer → distro)
+The user's mods work both before and after switching to WSL mode. In WSL mode exec without `on` runs in the distro; `appHome()` stays on Windows.
+- Windows-only branches check `!on && platform === "windows" && !settings()?.wsl`. Call Windows programs by `.exe` name; paths go through `wslpath -w`.
+- filetree: `winPath()` for open/reveal. VS Code for local folders uses `vscode-remote://wsl+${settings().wsl}`. Activity is watched in the distro's `$HOME/.local/state/herdr-filetree`. After switching, drop `HERDR_FILETREE_DIR=...` from `~/.copilot/hooks/herdr-filetree.json`.
+- file-editor/preview.js: `guest()` maps appHome's `C:\` to `/mnt/c` for exec; `host()` maps it back for fs/promises.
+- my-status/space-layouts.js `exe()`: `wslpath -u` on the herdr-app.exe path, derived from appHome().
+- my-worktree: keychain fetch locally too; 0.1.20 fixes from the shipped worktree mod ported (parallel git, real errors).
+- my-spaces, my-status: local machine labelled "WSL". git-panel commit-message tool: no `cwd` in WSL mode.
+- Unverified: what `home()` returns in WSL mode. Check after switching.
+- Space colours in shared.json are keyed `localhost/sp…`; recreated spaces start without colours.

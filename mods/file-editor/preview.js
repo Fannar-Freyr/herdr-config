@@ -1,6 +1,6 @@
 // Preview files are staged under data/, where GPUI's image loader can read them.
 // Each version gets a new path so GPUI cannot reuse a texture from an earlier render.
-import { appHome, exec, home, window as app } from "herdr";
+import { appHome, exec, home, settings, window as app } from "herdr";
 import { mkdir, writeFile } from "fs/promises";
 
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -31,7 +31,7 @@ async function checked(command, args, options) {
 }
 
 export async function stamp(path, on) {
-  const r = !on && app()?.platform === "windows"
+  const r = !on && app()?.platform === "windows" && !settings()?.wsl
     ? await exec("powershell.exe", ["-NoProfile", "-Command",
       `$f = Get-Item -LiteralPath '${path.replace(/['‘’‚‛]/g, "$&$&")}' -ErrorAction Stop; if (!$f.PSIsContainer) { Write-Output "$($f.Length) $($f.LastWriteTimeUtc.Ticks)" }`], { timeout: 5000 })
     : await exec("sh", ["-c", STAT, "preview-stat", path], { on, timeout: 5000 });
@@ -41,12 +41,19 @@ export async function stamp(path, on) {
   return { key, size };
 }
 
+// In WSL mode exec runs in the distro, but appHome() stays a Windows path: hand the
+// distro C:\... as /mnt/c/... (the default automount root).
+const guest = path => settings()?.wsl
+  ? path.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_, d) => `/mnt/${d.toLowerCase()}`)
+  : path;
+// The reverse, for fs/promises, which runs in the app on Windows.
+const host = path => settings()?.wsl ? path.replace(/^\/mnt\/([a-z])\//, (_, d) => `${d.toUpperCase()}:/`) : path;
 function cacheRoot() { return `${appHome()}/data/file-editor-preview`; }
 
 async function directory() {
   const root = cacheRoot();
   await mkdir(root, { recursive: true });
-  return checked("mktemp", ["-d", `${root}/preview.XXXXXXXX`], { timeout: 3000 });
+  return checked("mktemp", ["-d", `${guest(root)}/preview.XXXXXXXX`], { timeout: 3000 });
 }
 
 export async function discard(dir) {
@@ -61,7 +68,7 @@ let pruned = false;
 export function prune() {
   if (pruned) return;
   pruned = true;
-  exec("find", [cacheRoot(), "-mindepth", "1", "-maxdepth", "1", "-type", "d",
+  exec("find", [guest(cacheRoot()), "-mindepth", "1", "-maxdepth", "1", "-type", "d",
     "-name", "preview.*", "-mtime", "+1", "-exec", "rm", "-rf", "--", "{}", "+"], { timeout: 3000 }).catch(() => {});
 }
 
@@ -86,7 +93,7 @@ done`;
   }
 }
 
-function asset(path) { return path.slice(appHome().length + 1); }
+function asset(path) { return path.slice(guest(appHome()).length + 1); }
 
 export async function readMedia(path, on, kind, info, previous, page) {
   if (!info) throw new Error("This file is no longer there");
@@ -180,7 +187,7 @@ export function svgDimensions(text) {
     ? { width: box[2], height: box[3], viewBox: true } : null;
 }
 
-function htmlHelper() { return `${appHome()}/mods/file-editor/html-preview.py`; }
+function htmlHelper() { return `${guest(appHome())}/mods/file-editor/html-preview.py`; }
 
 function python(args, timeout) {
   return checked("python3", [htmlHelper(), ...args], { timeout });
@@ -191,11 +198,11 @@ export async function readTextPreview(kind, path, on, text) {
   try {
     if (kind === "svg") {
       const file = `${dir}/image.svg`;
-      await writeFile(file, text);
+      await writeFile(host(file), text);
       return { dir, asset: asset(file), ...svgDimensions(text) };
     }
     const input = `${dir}/source.html`, output = `${dir}/page.png`;
-    await writeFile(input, text);
+    await writeFile(host(input), text);
     const dimensions = await python(["snapshot", path, on ?? "", input, dir, home()], 35000);
     return { dir, asset: asset(output), ...JSON.parse(dimensions) };
   } catch (error) {

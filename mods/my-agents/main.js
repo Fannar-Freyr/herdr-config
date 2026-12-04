@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, nextCommand, notify } from "herdr";
 
 // What a machine is called on screen; its real name (for hc and addresses) stays.
 const machineLabel = (m) => ({ localhost: "WSL" })[m] ?? m;
@@ -96,6 +96,17 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
+    // Local patch: "attention" (ctrl-shift-j) does what a click on the top row in "Needs you"
+    // does, else on the top row in "Done". `this.attention` is set at each draw.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c !== "attention") continue;
+        if (this.attention) run("pane.focus", { pane: this.attention });
+        else notify({ title: "No agent needs you", level: "info", timeout: 2000 });
+        cx.notify();
+      }
+    });
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -250,6 +261,7 @@ export default class Agents extends View {
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
+    this.attention = (list.find((a) => rankOf(a) === RANK.blocked) ?? list.find((a) => rankOf(a) === RANK.done))?.pane ?? null;
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
@@ -425,7 +437,7 @@ export default class Agents extends View {
     return v_flex()
       .size_full()
       .min_h(0)
-      .bg(t.chrome)
+      .bg(t.background)
       .border_t(1)
       .border_color(t.border)
       .text_size(13)

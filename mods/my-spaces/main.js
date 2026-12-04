@@ -1,14 +1,26 @@
-// Workspace spaces: stable colored avatars, worktrees under their checkout,
-// grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
+// Workspace spaces: stable colored avatars, listed under the repo their first
+// terminal is in now (its main checkout and every worktree together), else under
+// their folder; grouped by machine when more than one is known. A group folds on
+// click and its + opens a menu: a new space there, or (in a repo) a new space
+// on a new worktree branched from the remote's default branch, both set up with
+// the default space layout profile when there is one. After a space's name, only what's
+// unusual: branch, ahead/behind. Agent state lives in the agents list, not here.
+// Click to switch, right-click for its menu, drag to reorder within its group.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
+
+// my-status builds the space with the default space layout profile (space-layouts.js).
+function newSpaceWithLayout(args) {
+  setShared("spaceLayouts.request", { id: `${Date.now()}-${Math.random()}`, at: Date.now(), op: "new-space", args });
+  run("my-status.space-layouts");
+}
 
 // What a machine is called on screen; its real name (for hc and addresses) stays.
 const machineLabel = (m) => ({ localhost: "WSL" })[m] ?? m;
+// In WSL mode this computer is the distro.
+const localLabel = () => (settings()?.wsl ? "WSL" : "This computer");
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -28,14 +40,16 @@ function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
-const rowHeight = ({ tree }) => (tree ? 28 : 30);
+const ROW_HEIGHT = 28;
+// A row whose git line shows under the name.
+const ROW_HEIGHT_GIT = 42;
+const GROUP_INDENT = 14;
 const RAIL_CELL = 32;
-// A space's name and its git tail never shrink below this, so a short one ("api")
-// stays readable instead of turning into an ellipsis next to a long branch.
-const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+const base = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+// A folder group's name: its last part, "~" for a home folder.
+const folderName = (path) => !path || /^(\/home\/[^/]+|\/root|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)[\\/]*$/.test(path) ? "~" : base(path) || path;
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
 // name, or the folder holding a hidden bare repo (<project>/.bare).
 const repoName = (common) => {
@@ -105,6 +119,9 @@ export default class Spaces extends View {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    try { this.foldedGroups = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.foldedGroups = new Set(); }
+    this.groupMenu = null;
+    this.groupOf = {}; // space -> its group's key, as last listed
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
@@ -313,24 +330,28 @@ export default class Spaces extends View {
       && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
   }
 
-  // Spaces in order, each worktree space moved under its main checkout's.
+  // Spaces in order, each repo's (main checkout and worktrees) or folder's together,
+  // groups where their first space was. Each row carries its group.
   ordered() {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
-    const nested = (r) => r.g?.linked && mains.has(r.g.repo);
-    const out = [];
-    const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
-    for (const r of list) {
-      if (nested(r)) continue;
-      out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
-      placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+    const groups = new Map();
+    for (const [i, w] of sp.entries()) {
+      const at = place(w, ps), g = this.git[where(w, ps)] ?? null;
+      const common = g ? JSON.parse(g.repo)[1] : null;
+      const key = g ? g.repo : JSON.stringify(["folder", w.machine ?? null, at]);
+      if (!groups.has(key)) groups.set(key, {
+        key, machine: w.machine ?? null, repo: Boolean(g),
+        label: g ? g.name : folderName(at),
+        // New spaces open in the main checkout; a bare repo has none, so where its first space is.
+        folder: common?.endsWith("/.git") ? common.slice(0, -5) : at,
+        rows: [],
+      });
+      groups.get(key).rows.push({ w, i, g });
     }
+    const out = [...groups.values()].flatMap((group) => group.rows.map((r) => ({ ...r, group })));
+    this.groupOf = Object.fromEntries(out.map((r) => [r.w.id, r.group.key]));
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
@@ -356,7 +377,6 @@ export default class Spaces extends View {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
@@ -370,8 +390,9 @@ export default class Spaces extends View {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return rows.map(draw);
+      const { items, active } = this.withGroups(rows, t, collapsed);
+      this.activeAt = active;
+      return items;
     }
     // This computer gets a header only while it has spaces (or some are loading).
     const local = rows.some(r => !r.w.machine) || loading(null);
@@ -385,7 +406,7 @@ export default class Spaces extends View {
       const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
       const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
-      const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
+      const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.background).bg(connected ? t.ansi2 : t.dim);
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${machineLabel(m)} needs a login: run ${login}. Click for Copy.` : m ? `${machineLabel(m)} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(t.hover))
@@ -400,7 +421,7 @@ export default class Spaces extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); }).child("⚠")))
         .when(!collapsed, el => el.child(icon))
         .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ? machineLabel(m) : "This computer"))
+        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ? machineLabel(m) : localLabel()))
           .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
@@ -416,7 +437,7 @@ export default class Spaces extends View {
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m ?? "" }))
-        .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ? machineLabel(m) : "this computer"}`)
+        .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ? machineLabel(m) : localLabel().replace(/^This/, "this")}`)
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
@@ -430,19 +451,89 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const listed = folded ? { items: [], active: -1 } : this.withGroups(mine, t, collapsed);
+      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? listed.items : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const first = listed.active;
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
     });
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
-  // branch goes when the name already says it (a worktree is named after its branch),
-  // and master/main go: nearly every space is on one. When the row is full, it
-  // and the name both start from their text's width and give way in proportion.
-  gitTail(g, tree, name, t) {
+  // A group's rows under its header (the rail lists spaces alone), and where the
+  // active space is among them: its header's place when its group is folded.
+  withGroups(rows, t, collapsed) {
+    if (collapsed) return { items: rows.map((r) => this.compact(r, t)), active: rows.findIndex((r) => r.w.active) };
+    const items = [];
+    let active = -1, header = -1;
+    for (const [n, r] of rows.entries()) {
+      if (n === 0 || rows[n - 1].group.key !== r.group.key) {
+        header = items.length;
+        items.push(this.groupHeader(r.group, rows.filter((k) => k.group.key === r.group.key), t));
+      }
+      if (this.foldedGroups.has(r.group.key)) {
+        if (r.w.active) active = header;
+        continue;
+      }
+      if (r.w.active) active = items.length;
+      items.push(this.row(r, t));
+    }
+    return { items, active };
+  }
+
+  // A repo's or folder's row: click folds it, + opens its new-space menu.
+  groupHeader(group, members, t) {
+    const folded = this.foldedGroups.has(group.key);
+    const id = `group-${[...group.key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`;
+    const fold = (open) => {
+      open ? this.foldedGroups.delete(group.key) : this.foldedGroups.add(group.key);
+      localStorage.setItem("groups.folded", JSON.stringify([...this.foldedGroups]));
+    };
+    return h_flex().id(id).h(26).flex_none().mt(4).pl(4).pr(4).gap(6).items_center().rounded(6)
+      .text_size(12.5).font_semibold().text_color(members.some((r) => r.w.active) ? t.foreground : t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { fold(folded); cx.notify(); })
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
+      .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().tooltip(group.folder || "~").child(group.label))
+      .when(folded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(members.length))))
+      .child(this.groupMenuButton(group, id, fold, t));
+  }
+
+  // The group's + and its menu. "New worktree" only in a repo: it opens the
+  // my-worktree dialog, which fetches and branches from origin's default branch.
+  groupMenuButton(group, id, fold, t) {
+    const open = this.groupMenu === group.key;
+    const close = (cx) => { this.groupMenu = null; cx.notify(); };
+    const item = (key, icon, label, act) => h_flex().id(`${id}-${key}`).h(28).px(8).gap(8).items_center().rounded(6)
+      .text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); close(cx); fold(true); act(); })
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().whitespace_nowrap().child(label));
+    const items = [item("space", "plus", "New space", () => (shared("spaceLayouts.profiles")?.default
+      ? newSpaceWithLayout({ folder: group.folder, machine: group.machine ?? "" })
+      : run("space.new", { folder: group.folder, machine: group.machine ?? "" })))];
+    if (group.repo) items.push(item("worktree", "git-branch", "New worktree", () => openOverlay({
+      mod: "my-worktree", kind: "dialog", width: 440, height: 260,
+      props: { folder: group.folder, machine: group.machine ?? null, action: "new", base: "default", layout: true },
+    })));
+    return div().id(`${id}-menu`).flex_none().on_click((_e, cx) => cx.stop_propagation())
+      .child(Popover.new(`${id}-pop`).anchor("top_right").open(open)
+        .on_open_change((value, cx) => { this.groupMenu = value ? group.key : null; cx.notify(); })
+        .trigger(div().id(`${id}-new`).size(20).flex().items_center().justify_center().rounded(4)
+          .text_color(open ? t.foreground : t.dim).when(open, (el) => el.bg(t.hover))
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(`New in ${group.label}`)
+          .child(svg("mods/workspace-chrome/plus.svg").size(12)))
+        .content(v_flex().mt(4).w(170).p(4).gap(1).bg(t.popover).border_1().border_color(t.border).rounded(8).shadow_lg()
+          .text_size(12.8).font_normal().children(items)));
+  }
+
+  // Only what's unusual, on a line under the name: "spike \u21912 \u21931", or
+  // null. The repo is on the group's row; the branch goes when the name already
+  // says it (a worktree is named after its branch), and master/main go: nearly
+  // every space is on one.
+  gitLine(g, name, t) {
     const raw = g.branch ?? "detached";
     const fullName = name.toLowerCase();
     const emoji = EMOJI.exec(name)?.[0];
@@ -452,32 +543,31 @@ export default class Spaces extends View {
       return text === fullName || text === label;
     };
     const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
+    if (!branch && !(g.ahead > 0) && !(g.behind > 0)) return null;
     return h_flex()
-      .flex_auto()
-      .min_w(where ? SIDE_MIN : 0)
+      .min_w(0)
       .gap(5)
-      .justify_end()
       .items_center()
       .text_size(11.5)
       .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
+      .when(Boolean(branch), (el) => el.child(div().min_w(0).truncate().child(branch)))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const line = g ? this.gitLine(g, w.name, t) : null;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .px(8)
-      .h(rowHeight({ tree }))
+      .pl(8 + GROUP_INDENT)
+      .pr(8)
+      .h(line ? ROW_HEIGHT_GIT : ROW_HEIGHT)
       .flex_none()
       .justify_center()
       .rounded(8)
@@ -495,7 +585,8 @@ export default class Spaces extends View {
       })
       .on_mouse_move((_e, cx) => {
         const source = spaces().find(s => s.id === this.pressed);
-        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
+        // Within its group: a space dropped elsewhere would go straight back.
+        const over = source && this.groupOf[source.id] === this.groupOf[w.id] ? w.id : null;
         if (this.pressed !== null && this.over !== over) {
           this.over = over;
           cx.notify();
@@ -517,10 +608,10 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(h_flex().size(20).flex_none().rounded_full().bg(fill).items_center().justify_center().text_size(12).font_semibold().text_color("#ffffff").child(spaceAvatar(w.name)))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_color(t.foreground).child(w.name))
+            .when(Boolean(line), (el) => el.child(line))),
       );
   }
 
@@ -563,7 +654,7 @@ export default class Spaces extends View {
       this.revealedAt = this.activeAt;
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
-    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+    return v_flex().size_full().min_h(0).bg(t.background).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child("Spaces"))
