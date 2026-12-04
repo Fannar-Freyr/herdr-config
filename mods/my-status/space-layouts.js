@@ -122,12 +122,50 @@ async function app(command, args = {}) {
   return out;
 }
 
+// Like app(), but through run(): starting herdr-app.exe costs ~0.5 s a call in WSL mode.
+// spaces() and panes() are live, so what a command made shows up there; app() if it doesn't.
+async function quick(command, args, cx) {
+  const tabsOf = () => new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
+  const terminalIn = (tab) => panes().find((p) => p.tab === tab && p.terminal)?.terminal;
+  let find;
+  if (command === "pane.split") {
+    const tab = panes().find((p) => p.pane === args.pane)?.tab;
+    const before = new Set(panes().map((p) => p.pane));
+    find = () => {
+      const p = panes().find((p) => p.tab === tab && !before.has(p.pane));
+      return p && (args.mod || p.terminal) ? { pane: p.pane, terminal: p.terminal } : null;
+    };
+  } else if (command === "tab.new" || command === "space.new") {
+    const before = tabsOf();
+    find = () => {
+      const tab = [...tabsOf()].find((t) => !before.has(t));
+      const terminal = tab && terminalIn(tab);
+      return terminal ? { tab, terminal } : null;
+    };
+  } else return app(command, args);
+  run(command, args);
+  const started = Date.now();
+  for (;;) {
+    const made = find();
+    if (made) return made;
+    if (Date.now() - started > 3000) break;
+    await cx.sleep(15);
+  }
+  throw new Error(`${command}: what it made didn't show up`);
+}
+
 // The tab's pane tree with weights, from herdr-core's document on that machine.
 async function tree(machine, tab) {
-  const r = await exec("sh", ["-c", 'cat "$HOME/.local/state/herdr-core/default/docs.json"'], { on: machine, timeout: 10_000 });
-  if (r.code) throw new Error(`Couldn't read herdr-core's layout: ${r.stderr.trim() || `exit ${r.code}`}`);
+  let text;
+  // This computer in WSL mode is the distro: read the file directly, no process.
+  if (!machine && settings()?.wsl) text = await readTextFile(`${home()}/.local/state/herdr-core/default/docs.json`).catch(() => null);
+  if (text == null) {
+    const r = await exec("sh", ["-c", 'cat "$HOME/.local/state/herdr-core/default/docs.json"'], { on: machine, timeout: 10_000 });
+    if (r.code) throw new Error(`Couldn't read herdr-core's layout: ${r.stderr.trim() || `exit ${r.code}`}`);
+    text = r.stdout;
+  }
   const id = local(tab);
-  for (const s of JSON.parse(r.stdout)?.["herdr-app"]?.value?.spaces ?? []) {
+  for (const s of JSON.parse(text)?.["herdr-app"]?.value?.spaces ?? []) {
     for (const t of s.tabs ?? []) if (t.id === id) return t.root;
   }
   throw new Error("Couldn't find the tab in herdr-core's layout.");
@@ -258,8 +296,8 @@ export class SpaceLayouts {
     if (r.op === "new-space") {
       const { data } = await this.load();
       const profile = data.profiles[data.default];
-      if (!profile) return app("space.new", { ...r.args, focus: true });
-      const made = await app("space.new", { ...r.args, focus: true });
+      if (!profile) return run("space.new", { ...r.args, focus: true });
+      const made = await quick("space.new", { ...r.args, focus: true }, cx);
       return this.build(data.default, profile, made.tab, made.terminal, null, cx);
     }
     if (r.op === "apply") {
@@ -275,7 +313,7 @@ export class SpaceLayouts {
       const plan = withResumes(profile, await this.usable(space));
       this.park(space.id, plan.left);
       if (only?.terminal && only.program?.shell && !only.app) return this.build(name, plan.profile, tab.id, only.terminal, only.pane, cx);
-      const made = await app("tab.new", { space: space.id, focus: true });
+      const made = await quick("tab.new", { space: space.id, focus: true }, cx);
       return this.build(name, plan.profile, made.tab, made.terminal, null, cx);
     }
     if (r.op === "here") return this.here(r, cx);
@@ -324,15 +362,15 @@ export class SpaceLayouts {
     const plan = withResumes(profile, [...sessions, ...(await this.usable(space))]);
     const folder = (inTab.find((p) => p.focused && p.cwd) ?? inTab.find((p) => p.cwd))?.cwd ?? space.folder;
     const focus = r.focus !== false;
-    const made = await app("tab.new", { space: space.id, focus, ...(folder ? { folder } : {}) });
+    const made = await quick("tab.new", { space: space.id, focus, ...(folder ? { folder } : {}) }, cx);
     await this.build(name, plan.profile, made.tab, made.terminal, null, cx, {
       focus,
       // Before anything is typed: a session must be closed before it can resume.
       before: async () => {
-        await app("tab.close", { id: tab.id, confirmed: true });
+        run("tab.close", { id: tab.id, confirmed: true });
         await this.released(space.machine, sessions, cx);
-        await app("tab.move", { id: made.tab, index: tab.index });
-        if (tab.named) await app("tab.rename", { id: made.tab, name: tab.name });
+        run("tab.move", { id: made.tab, index: tab.index });
+        if (tab.named) run("tab.rename", { id: made.tab, name: tab.name });
       },
     });
     this.park(space.id, plan.left);
@@ -414,8 +452,8 @@ export class SpaceLayouts {
     const place = async (node, pane, terminal, direction) => {
       if (isLeaf(node)) {
         if (node.mod) { // a mod can't replace a terminal: put it beside, then close the terminal
-          const r = await app("pane.split", { pane, direction, mod: node.mod, props: node.props ?? {} });
-          await app("pane.close", { pane });
+          const r = await quick("pane.split", { pane, direction, mod: node.mod, props: node.props ?? {} }, cx);
+          run("pane.close", { pane });
           at.set(node, r.pane);
         } else {
           at.set(node, pane);
@@ -428,7 +466,7 @@ export class SpaceLayouts {
       // Each split lands right next to the first pane, so make the last one first.
       for (let i = node.children.length - 1; i >= 1; i--) {
         const c = node.children[i];
-        made[i] = await app("pane.split", { pane, direction: dir, ...(isLeaf(c) && c.mod ? { mod: c.mod, props: c.props ?? {} } : {}) });
+        made[i] = await quick("pane.split", { pane, direction: dir, ...(isLeaf(c) && c.mod ? { mod: c.mod, props: c.props ?? {} } : {}) }, cx);
       }
       await place(node.children[0], pane, terminal, dir);
       for (let i = 1; i < node.children.length; i++) {
@@ -454,32 +492,46 @@ export class SpaceLayouts {
     catch (e) { console.warn(`space layout sizes: ${e}`); }
   }
 
-  // Drags each border to its share, then reads back where it landed: the
-  // first drag in a container shows how many px a whole share is there.
+  // Drags each border to its share, then reads back where it landed: each drag
+  // shows how many px a whole share is for that border. Each border and direction
+  // is learned on its own: Herdr moves a border by different amounts depending on the pane dragged.
   async size(name, profile, tab, machine, at, cx) {
-    const key = `scale:${name}`;
-    let known = [];
-    try { known = JSON.parse(localStorage.getItem(key) ?? "[]"); } catch {}
-    const scale = new Map(); // container index -> px per share
-    known.forEach((v, i) => v && scale.set(i, v));
+    const key = `scale4:${name}`;
+    localStorage.removeItem(`scale:${name}`); // older per-container caches
+    localStorage.removeItem(`scale2:${name}`);
+    localStorage.removeItem(`scale3:${name}`);
+    let known = {};
+    try { known = JSON.parse(localStorage.getItem(key) ?? "{}") ?? {}; } catch {}
+    const scale = new Map(Object.entries(known)); // "container.border+/-" -> px per share
     const GUESS = { row: 2000, column: 1000 };
     const cum = (list, k) => list.slice(0, k + 1).reduce((a, b) => a + b, 0);
+    const containers = (n) => isLeaf(n) ? 0 : 1 + n.children.reduce((a, c) => a + containers(c), 0);
+    const all = containers(profile);
+    // herdr-core's document lags the splits a little; wait until it shows them all.
     let doc = await tree(machine, tab);
+    for (const started = Date.now(); pair(profile, doc).length < all && Date.now() - started < 1500;) {
+      await cx.sleep(30);
+      doc = await tree(machine, tab);
+    }
     for (let pass = 0; pass < 4; pass++) {
       const pairs = pair(profile, doc);
       const sent = []; // [container index, border, cum before, px]
       for (const [i, [p, d]] of pairs.entries()) {
         const now = shares(d.children), want = shares(p.children);
-        for (let k = 0; k < p.children.length - 1; k++) {
-          const err = cum(want, k) - cum(now, k);
+        const errs = p.children.slice(1).map((_, k) => cum(want, k) - cum(now, k));
+        // Borders moving the same way go farthest-first, so no pane in between gets squeezed to its minimum.
+        const order = errs.map((_, k) => k).sort((a, b) =>
+          (errs[a] > 0) !== (errs[b] > 0) ? 0 : errs[a] > 0 ? b - a : a - b);
+        for (const k of order) {
+          const err = errs[k];
           if (Math.abs(err) < 0.003) continue;
-          const px = Math.round(Math.abs(err) * (scale.get(i) ?? GUESS[p.type]));
+          const px = Math.round(Math.abs(err) * (scale.get(`${i}.${k}${err > 0 ? "+" : "-"}`) ?? GUESS[p.type]));
           if (px < 2) continue;
           const grow = err > 0;
           const leaf = grow ? edge(p.children[k], p.type, true) : edge(p.children[k + 1], p.type, false);
           const direction = p.type === "row" ? (grow ? "right" : "left") : (grow ? "down" : "up");
           run("pane.resize", { pane: at.get(leaf), direction, px });
-          sent.push([i, k, cum(now, k), px]);
+          sent.push([i, k, cum(now, k), px, err > 0 ? "+" : "-"]);
         }
       }
       if (!sent.length) break;
@@ -487,17 +539,17 @@ export class SpaceLayouts {
       const started = Date.now();
       let landed = false;
       while (!landed && Date.now() - started < 1500) {
-        await cx.sleep(60);
+        await cx.sleep(30);
         doc = await tree(machine, tab);
         const after = pair(profile, doc);
         landed = sent.every(([i, k, before]) => after[i] && Math.abs(cum(shares(after[i][1].children), k) - before) > 0.0005);
       }
       const after = pair(profile, doc);
-      for (const [i, k, before, px] of sent) {
+      for (const [i, k, before, px, way] of sent) {
         const delta = after[i] ? Math.abs(cum(shares(after[i][1].children), k) - before) : 0;
-        if (px >= 20 && delta > 0.002) scale.set(i, px / delta); // small drags are mostly rounding
+        if (px >= 20 && delta > 0.002) scale.set(`${i}.${k}${way}`, px / delta); // small drags are mostly rounding
       }
     }
-    localStorage.setItem(key, JSON.stringify(pair(profile, doc).map((_, i) => scale.get(i) ?? null)));
+    localStorage.setItem(key, JSON.stringify(Object.fromEntries(scale)));
   }
 }

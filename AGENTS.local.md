@@ -43,10 +43,16 @@
   `run("my-status.space-layouts")`; ops `apply`, `new-space {args}`, `capture`, `default`.
   Also `my-status.layout-apply[:name]`, `layout-capture:name`, `layout-default:name`
   (keys.json or `herdr-app do`). It publishes `spaceLayouts.profiles` ({default, names}).
-- Builds through the `herdr-app do` CLI (it returns new pane ids), types `run` with
-  `hc send`, then drags borders with `pane.resize` (shown tabs only), reading weights
-  back from WSL `~/.local/state/herdr-core/default/docs.json` (polled until the drag lands;
-  px per share is cached in my-status localStorage `scale:<profile>`). Capture reads the same file.
+- Builds with `quick()`: `run()` for space.new/tab.new/pane.split, then polls the live
+  `panes()`/`spaces()` for what appeared (the `herdr-app do` CLI costs ~0.5 s per exec in
+  WSL mode; `app()` is only the fallback). Types `run` with `hc send`, then drags borders
+  with `pane.resize` (shown tabs only), reading weights back from WSL
+  `~/.local/state/herdr-core/default/docs.json` via `readTextFile` (waits until it shows every
+  split, then polls until each drag lands). Borders moving the same way are dragged
+  farthest-first so no pane gets squeezed to its minimum. Px per share differs by border and
+  direction (Herdr moves a border dragged through a nested pane by a different amount), so it is
+  cached per `container.border+/-` in my-status localStorage `scale4:<profile>`; once learned
+  a layout sizes in ~0.3 s. Capture reads the same file.
 - Op `here {name?, tab?, confirmed?}` (also `my-status.layout-here[:name]`) rebuilds the
   shown tab in place: new tab, close the old one, `tab.move` to its index, keep its name.
   Copilot sessions in the old tab are found via WSL `~/.copilot/session-state/<id>/inuse.<pid>.lock`
