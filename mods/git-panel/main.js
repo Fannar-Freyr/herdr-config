@@ -15,7 +15,7 @@
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, closeOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
 import { distroWatch, inDistro } from "./distro-watch.js";
 import Menu, { any, height } from "./menu.js";
 import Naming from "./naming.js";
@@ -216,6 +216,7 @@ export default class GitPanel extends View {
   }
 
   close() {
+    this.closeCard();
     for (const w of this.watches ?? []) w?.cancel?.();
     if (this.pending?.commitDrafts !== undefined) localStorage.setItem("commitDrafts", this.pending.commitDrafts);
   }
@@ -1288,6 +1289,34 @@ export default class GitPanel extends View {
     });
   }
 
+  // The PR card (mods/pr-card): opens after a short rest on a row, beside it on the side with
+  // room. Moves, not hover, start it: an open popup keeps hover from the rows under it. The card
+  // closes itself once the pointer leaves the row's box, and says when in shared "pr-card.open";
+  // the next row then opens at once.
+  prMove(p, e, cx) {
+    this.prHot = { url: p.url, e };
+    const open = shared("pr-card.open");
+    if (open?.url === p.url || this.prWaiting === p.url) return;
+    this.prWaiting = p.url;
+    const quick = open || Date.now() - (shared("pr-card.closed") ?? 0) < 400;
+    cx.timer.after(quick ? 0 : 450, () => {
+      this.prWaiting = null;
+      const hot = this.prHot;
+      if (hot?.url !== p.url) return;
+      const b = hot.e.bounds, W = 360 * (settings().zoom ?? 1);
+      const left = b.x - W - 10 >= 8 ? b.x - W - 10 : b.x + b.width + 10;
+      this.closeCard();
+      const id = openOverlay({ mod: "pr-card", kind: "popup", width: 360, at: { x: left, y: Math.max(8, b.y - 8) },
+        props: { pr: p, on: this.on, row: { x: b.x, y: b.y, width: b.width, height: b.height } } });
+      setShared("pr-card.open", { url: p.url, id });
+    });
+  }
+
+  closeCard() {
+    const open = shared("pr-card.open");
+    if (open) { closeOverlay(open.id); setShared("pr-card.open", null); }
+  }
+
   readPrs(cx) {
     const on = this.on, r = prs.start(on);
     if (!r) return;
@@ -1330,8 +1359,9 @@ export default class GitPanel extends View {
       const decision = !mine && p.review === "REVIEW_REQUIRED" ? null : decisions[p.review];
       const repo = p.repo.slice(p.repo.indexOf("/") + 1);
       return v_flex().id(`git-pr-${this.prTab}-${i}`).flex_none().px(8).py(4).gap(2).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
-        .tooltip(`${p.draft ? "Draft" : "Ready for review"} · ${p.repo}#${p.number} · Open on GitHub`)
-        .on_click((_e, cx) => { if (/^https:\/\//.test(p.url)) cx.open_url(p.url); })
+        .on_mouse_move((e, cx) => this.prMove(p, e, cx))
+        .on_hover((on) => { if (!on && this.prHot?.url === p.url) this.prHot = null; })
+        .on_click((_e, cx) => { this.closeCard(); if (/^https:\/\//.test(p.url)) cx.open_url(p.url); })
         .child(h_flex().gap(6).items_center().min_w(0)
           .child(svg(ICON(p.draft ? "pr-draft" : "pr-open")).size(13).flex_none().text_color(p.draft ? t.dim : t.ansi2))
           .child(div().flex_1().min_w(0).truncate().text_color(p.draft ? t.muted : t.foreground).child(p.title))
