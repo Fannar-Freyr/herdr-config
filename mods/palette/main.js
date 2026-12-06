@@ -195,8 +195,8 @@ export default class Palette extends View {
     fs.unlink(`${folder("themes")}/${name}.json`).catch(() => {});
   }
 
-  close() {
-    this.revert();
+  async close(cx) {
+    await this.revert(cx);
   }
 
   makeInput(placeholder) {
@@ -352,8 +352,16 @@ export default class Palette extends View {
   enterThemes(cx) {
     this.mode = "themes";
     this.dark = !!settings().dark;
+    this.originalDark = this.dark;
     this.original = this.currentTheme();
     this.applied = this.original;
+    this.originalThemeSettings = {
+      appearance: settings().appearance,
+      theme: settings().theme,
+      theme_light: settings().theme_light,
+      theme_dark: settings().theme_dark,
+    };
+    this.kept = false;
     this.input = this.makeInput("Browse themes…");
     this.buildThemes();
     cx.notify();
@@ -381,8 +389,8 @@ export default class Palette extends View {
     this.reveal();
   }
 
-  leaveThemes() {
-    if (this.mode === "themes") this.revert();
+  async leaveThemes(cx) {
+    if (this.mode === "themes") await this.revert(cx);
     this.mode = "commands";
     this.input = this.commandInput;
     this.input.focus();
@@ -390,11 +398,13 @@ export default class Palette extends View {
   }
 
   preview(t, cx) {
-    if (t.light === this.dark || this.applied === t.name) return;
+    if (this.applied === t.name && !!settings().dark === !t.light) return;
     const g = this.gen;
     cx.spawn(async (cx) => {
       const ready = await this.install(t.name, cx);
       if (!ready || g !== this.gen || this.mode !== "themes" || this.kept) return this.drop(t.name);
+      if (!await this.setAppearance(t.light ? "light" : "dark", cx)) return this.drop(t.name);
+      if (g !== this.gen || this.mode !== "themes" || this.kept) return this.drop(t.name);
       this.show(t.name);
     });
   }
@@ -406,10 +416,59 @@ export default class Palette extends View {
     this.drop(was);
   }
 
-  revert() {
+  async revert(cx) {
     if (this.mode !== "themes" || this.kept) return;
-    if (this.applied !== this.original) this.show(this.original);
+    this.gen++;
+    if (!await this.restoreThemeSettings(cx)) return;
+    this.applied = this.original;
     for (const name of [...this.installed]) this.drop(name);
+  }
+
+  async restoreThemeSettings(cx) {
+    const path = `${folder("")}settings.json`;
+    try {
+      const state = JSON.parse(await fs.readFile(path, "utf8"));
+      for (const [key, value] of Object.entries(this.originalThemeSettings)) {
+        if (value == null) delete state[key];
+        else state[key] = value;
+      }
+      await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
+      for (let i = 0; i < 4; i++) {
+        if (!!settings().dark === this.originalDark) return true;
+        await sleep(cx, 50);
+      }
+      return true;
+    } catch {
+      notify({ title: "Couldn't restore themes", body: "Herdr's settings.json could not be restored.", level: "error" });
+      return false;
+    }
+  }
+
+  async setAppearance(value, cx, expectedDark = null) {
+    const current = settings().appearance;
+    const wantedDark = value == null ? expectedDark : value === "dark";
+    if ((value === current || (value == null && current == null))
+      && (wantedDark == null || !!settings().dark === wantedDark)) return true;
+    const path = `${folder("")}settings.json`;
+    try {
+      const state = JSON.parse(await fs.readFile(path, "utf8"));
+      if (value == null) delete state.appearance;
+      else state.appearance = value;
+      await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
+    } catch {
+      notify({ title: "Couldn't switch appearance", body: "Herdr's settings.json could not be updated.", level: "error" });
+      return false;
+    }
+    if (value == null && wantedDark == null) {
+      await sleep(cx, 150);
+      return true;
+    }
+    for (let i = 0; i < 40; i++) {
+      if (!!settings().dark === wantedDark) return true;
+      await sleep(cx, 50);
+    }
+    notify({ title: "Couldn't switch appearance", body: `Herdr did not enter ${value} mode.`, level: "error" });
+    return false;
   }
 
   dismiss() {
@@ -419,17 +478,22 @@ export default class Palette extends View {
   choose(e, cx) {
     if (!e) return;
     if (this.mode === "themes") {
-      this.kept = true;
-      const keep = () => {
-        if (e.theme.light === this.dark) {
-          run("app.theme", { name: e.theme.name });
-          notify({ title: `${e.title}: your ${e.about} theme`, body: `It shows when Herdr is in ${e.about} mode.`, timeout: 5000 });
-        } else if (this.applied !== e.theme.name) this.show(e.theme.name);
+      const g = ++this.gen;
+      const keep = async (cx) => {
+        if (g !== this.gen || this.mode !== "themes") return this.drop(e.theme.name);
+        const appearance = e.theme.light ? "light" : "dark";
+        if (!await this.setAppearance(appearance, cx)) {
+          this.dismiss();
+          return;
+        }
+        if (g !== this.gen || this.mode !== "themes") return this.drop(e.theme.name);
+        if (this.applied !== e.theme.name) this.show(e.theme.name);
+        this.kept = true;
         this.dismiss();
       };
-      if (themes().some((t) => t.name === e.theme.name)) return keep();
+      if (themes().some((t) => t.name === e.theme.name)) return cx.spawn(async (cx) => keep(cx));
       cx.spawn(async (cx) => {
-        if (await this.install(e.theme.name, cx)) return keep();
+        if (g === this.gen && await this.install(e.theme.name, cx)) return keep(cx);
         notify({ title: `Couldn't install ${e.title}`, body: `Copying it from ${LIBRARY}/ into themes/ failed.`, timeout: 5000 });
         this.dismiss();
       });
@@ -452,7 +516,6 @@ export default class Palette extends View {
     const line = (...parts) =>
       h_flex().children(parts.map(([color, text, bg]) => div().text_color(color).when(!!bg, (el) => el.bg(bg)).child(text)));
     const chips = (from) => h_flex().gap(4).children([0, 1, 2, 3, 4, 5, 6, 7].map((i) => div().flex_1().h(14).rounded(3).bg(a(from + i))));
-    const away = th.light === this.dark;
     return v_flex()
       .flex_1()
       .min_w(0)
@@ -478,8 +541,6 @@ export default class Palette extends View {
           .child(line([a(6), "➜ "], [c.foreground, "bun dev  "], [a(8), "# http://localhost:5173"]))
           .child(line([c.foreground, "selected text", c.selection], [c.foreground, " and a cursor "], [c.background, " ", c.foreground]))
           .child(div().flex_1())
-          .when(away, (el) => el.child(div().pb(8).text_size(11).text_color(c.muted ?? a(8)).font_family(settings().ui_font_family ?? "sans-serif")
-            .child(`A ${th.light ? "light" : "dark"} theme: Enter sets it for ${th.light ? "light" : "dark"} mode, so there's no live preview now.`)))
           .child(v_flex().gap(4).child(chips(0)).child(chips(8))),
       );
   }
@@ -554,12 +615,11 @@ export default class Palette extends View {
         const k = e.key;
         const ctrl = e.modifiers.control;
         if (k === "escape") {
-          this.revert();
           return this.dismiss();
         }
         if (k === "down" || (ctrl && (k === "n" || k === "j"))) this.move(1, cx);
         else if (k === "up" || (ctrl && (k === "p" || k === "k"))) this.move(-1, cx);
-        else if (k === "backspace" && (themesMode || saveMode) && !this.input.value()) this.leaveThemes();
+        else if (k === "backspace" && (themesMode || saveMode) && !this.input.value()) this.leaveThemes(cx);
         else return;
         cx.stop_propagation();
         cx.notify();
