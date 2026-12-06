@@ -371,6 +371,7 @@ export default class Palette extends View {
       theme_dark: settings().theme_dark,
     };
     this.kept = false;
+    this.previewing = null;
     this.input = this.makeInput("Browse themes…");
     this.buildThemes();
     cx.notify();
@@ -430,13 +431,15 @@ export default class Palette extends View {
   preview(t, cx) {
     if (this.applied === t.name && !!settings().dark === !t.light) return;
     const g = this.gen;
-    cx.spawn(async (cx) => {
+    const work = (async (cx) => {
       const ready = await this.install(t.name, cx);
       if (!ready || g !== this.gen || this.mode !== "themes" || this.kept) return this.drop(t.name);
-      if (!await this.setAppearance(t.light ? "light" : "dark", cx)) return this.drop(t.name);
+      if (!await this.setAppearance(t.light ? "light" : "dark", cx, null, g)) return this.drop(t.name);
       if (g !== this.gen || this.mode !== "themes" || this.kept) return this.drop(t.name);
       this.show(t.name);
-    });
+    })(cx);
+    this.previewing = work;
+    work.finally(() => { if (this.previewing === work) this.previewing = null; });
   }
 
   show(name) {
@@ -449,6 +452,9 @@ export default class Palette extends View {
   async revert(cx) {
     if (this.mode !== "themes" || this.kept) return;
     this.gen++;
+    try { await this.previewing; } catch {}
+    if (!await this.restoreThemeSettings(cx)) return;
+    run("app.theme", { name: this.original });
     if (!await this.restoreThemeSettings(cx)) return;
     this.applied = this.original;
     for (const name of [...this.installed]) this.drop(name);
@@ -474,7 +480,7 @@ export default class Palette extends View {
     }
   }
 
-  async setAppearance(value, cx, expectedDark = null) {
+  async setAppearance(value, cx, expectedDark = null, generation = null) {
     const current = settings().appearance;
     const wantedDark = value == null ? expectedDark : value === "dark";
     if ((value === current || (value == null && current == null))
@@ -494,6 +500,7 @@ export default class Palette extends View {
       return true;
     }
     for (let i = 0; i < 40; i++) {
+      if (generation != null && generation !== this.gen) return false;
       if (!!settings().dark === wantedDark) return true;
       await sleep(cx, 50);
     }
@@ -608,9 +615,12 @@ export default class Palette extends View {
         .child(div().flex_none().text_color(t.foreground).child(e.title))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(e.about ?? ""))
         .when(!!th && this.favorites.has(th.name), (el) => el.child(
-          div().id(`favorite-${th.name}`).flex_none().text_size(12).text_color(t.ansi3 ?? t.accent).tooltip("Favorite · Ctrl+Enter to remove").child("★"),
+          div().id(`favorite-${th.name}`).flex_none().tooltip("Favorite · Ctrl+Enter to remove")
+            .child(svg("mods/palette/star.svg").size(13).text_color(t.ansi3 ?? t.accent)),
         ))
-        .when(!!th && th.name === this.original, (el) => el.child(div().text_color(t.accent).child("✓")))
+        .when(!!th && th.name === this.original, (el) => el.child(
+          svg("mods/my-chrome/check.svg").size(13).flex_none().text_color(t.accent).tooltip("Current theme"),
+        ))
         .when(!!e.recent, (el) => el.child(div().text_size(11).text_color(t.dim).child("recent")))
         .when(!!e.key, (el) => el.child(kbd(e.key)));
     };
