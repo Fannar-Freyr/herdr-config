@@ -13,7 +13,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import {
   commands, keys, spaces, layouts, themes, settings, run, theme, props, closeOverlay,
-  notify, window as appWindow, appHome, shared, setShared, layout,
+  notify, window as appWindow, appHome, shared, setShared,
 } from "herdr";
 import * as fs from "fs/promises";
 
@@ -121,7 +121,7 @@ function favoriteThemes() {
 }
 
 export default class Palette extends View {
-  init(_props, cx) {
+  init(p, cx) {
     this.mode = "commands";
     this.handle = cx.focus_handle();
     this.gen = 0;
@@ -133,6 +133,7 @@ export default class Palette extends View {
     this.library = null;
     this.installed = new Set();
     this.favorites = favoriteThemes();
+    this.overlay = p?.overlay ?? props()?.overlay;
     cx.timer.after(600, () => this.input.focus());
     cx.spawn(async (cx) => {
       this.library = await this.loadLibrary();
@@ -360,12 +361,18 @@ export default class Palette extends View {
     return (this.dark ? s.theme_dark : s.theme_light) ?? s.theme ?? (this.dark ? "graphite" : "paper");
   }
 
+  themeForAppearance(dark) {
+    const s = settings();
+    return (dark ? s.theme_dark : s.theme_light) ?? s.theme ?? (dark ? "graphite" : "paper");
+  }
+
   enterThemes(cx) {
     this.mode = "themes";
     this.dark = !!settings().dark;
     this.originalDark = this.dark;
-    this.originalLayout = JSON.parse(JSON.stringify(layout()));
     this.original = this.currentTheme();
+    this.originalLight = this.themeForAppearance(false);
+    this.originalDarkTheme = this.themeForAppearance(true);
     this.applied = this.original;
     this.originalThemeSettings = {
       appearance: settings().appearance,
@@ -461,7 +468,16 @@ export default class Palette extends View {
       this.closing = false;
       return;
     }
-    run("layout.set", { layout: this.originalLayout });
+    await this.setAppearance("light", cx);
+    run("app.theme", { name: this.originalLight });
+    await sleep(cx, 100);
+    await this.setAppearance("dark", cx);
+    run("app.theme", { name: this.originalDarkTheme });
+    await sleep(cx, 100);
+    await this.setAppearance(
+      this.originalThemeSettings.appearance ?? (this.originalDark ? "dark" : "light"),
+      cx,
+    );
     await sleep(cx, 100);
     if (!await this.restoreThemeSettings(cx)) {
       this.closing = false;
@@ -521,7 +537,7 @@ export default class Palette extends View {
   }
 
   dismiss() {
-    closeOverlay(props().overlay);
+    closeOverlay(this.overlay);
   }
 
   choose(e, cx) {
@@ -666,7 +682,7 @@ export default class Palette extends View {
         this.closing = true;
         cx.spawn(async (cx) => {
           await this.revert(cx);
-          closeOverlay(props().overlay);
+          closeOverlay(this.overlay);
         }, { owner: null });
       })
       .w_full()
@@ -681,7 +697,7 @@ export default class Palette extends View {
           this.closing = true;
           cx.spawn(async (cx) => {
             await this.revert(cx);
-            closeOverlay(props().overlay);
+            closeOverlay(this.overlay);
           }, { owner: null });
           cx.stop_propagation();
           return;
