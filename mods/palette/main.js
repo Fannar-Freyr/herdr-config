@@ -202,6 +202,7 @@ export default class Palette extends View {
   }
 
   async close(cx) {
+    this.gen++;
     await this.revert(cx);
   }
 
@@ -452,7 +453,6 @@ export default class Palette extends View {
   async revert(cx) {
     if (this.mode !== "themes" || this.kept) return;
     this.gen++;
-    try { await this.previewing; } catch {}
     if (!await this.restoreThemeSettings(cx)) return;
     run("app.theme", { name: this.original });
     if (!await this.restoreThemeSettings(cx)) return;
@@ -488,6 +488,7 @@ export default class Palette extends View {
     const path = `${folder("")}settings.json`;
     try {
       const state = JSON.parse(await fs.readFile(path, "utf8"));
+      if (generation != null && generation !== this.gen) return false;
       if (value == null) delete state.appearance;
       else state.appearance = value;
       await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
@@ -649,6 +650,13 @@ export default class Palette extends View {
     return v_flex()
       .id("palette")
       .track_focus(this.handle)
+      .on_mouse_down_out((_event, cx) => {
+        cx.stop_propagation();
+        cx.spawn(async (cx) => {
+          await this.revert(cx);
+          closeOverlay(props().overlay);
+        });
+      })
       .w_full()
       .p(16)
       .gap(10)
@@ -658,7 +666,12 @@ export default class Palette extends View {
         const k = e.key;
         const ctrl = e.modifiers.control;
         if (k === "escape") {
-          return this.dismiss();
+          cx.spawn(async (cx) => {
+            await this.revert(cx);
+            closeOverlay(props().overlay);
+          });
+          cx.stop_propagation();
+          return;
         }
         if (k === "down" || (ctrl && (k === "n" || k === "j"))) this.move(1, cx);
         else if (k === "up" || (ctrl && (k === "p" || k === "k"))) this.move(-1, cx);
