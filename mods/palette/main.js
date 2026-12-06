@@ -201,10 +201,10 @@ export default class Palette extends View {
     fs.unlink(`${folder("themes")}/${name}.json`).catch(() => {});
   }
 
-  async close(cx) {
+  close(cx) {
     if (this.closing || this.kept) return;
     this.gen++;
-    await this.revert(cx);
+    cx.spawn(async (cx) => this.revert(cx), { owner: null });
   }
 
   makeInput(placeholder) {
@@ -480,11 +480,11 @@ export default class Palette extends View {
         else state[key] = value;
       }
       await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 40; i++) {
         if (!!settings().dark === this.originalDark) return true;
         await sleep(cx, 50);
       }
-      return true;
+      return false;
     } catch {
       notify({ title: "Couldn't restore themes", body: "Herdr's settings.json could not be restored.", level: "error" });
       return false;
@@ -667,7 +667,7 @@ export default class Palette extends View {
         cx.spawn(async (cx) => {
           await this.revert(cx);
           closeOverlay(props().overlay);
-        });
+        }, { owner: null });
       })
       .w_full()
       .p(16)
@@ -682,7 +682,7 @@ export default class Palette extends View {
           cx.spawn(async (cx) => {
             await this.revert(cx);
             closeOverlay(props().overlay);
-          });
+          }, { owner: null });
           cx.stop_propagation();
           return;
         }
