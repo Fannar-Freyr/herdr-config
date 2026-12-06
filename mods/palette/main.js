@@ -13,7 +13,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import {
   commands, keys, spaces, layouts, themes, settings, run, theme, props, closeOverlay,
-  notify, window as appWindow, appHome, shared, setShared,
+  notify, window as appWindow, appHome, shared, setShared, layout,
 } from "herdr";
 import * as fs from "fs/promises";
 
@@ -202,6 +202,7 @@ export default class Palette extends View {
   }
 
   async close(cx) {
+    if (this.closing || this.kept) return;
     this.gen++;
     await this.revert(cx);
   }
@@ -363,6 +364,7 @@ export default class Palette extends View {
     this.mode = "themes";
     this.dark = !!settings().dark;
     this.originalDark = this.dark;
+    this.originalLayout = JSON.parse(JSON.stringify(layout()));
     this.original = this.currentTheme();
     this.applied = this.original;
     this.originalThemeSettings = {
@@ -372,6 +374,7 @@ export default class Palette extends View {
       theme_dark: settings().theme_dark,
     };
     this.kept = false;
+    this.closing = false;
     this.previewing = null;
     this.input = this.makeInput("Browse themes…");
     this.buildThemes();
@@ -453,9 +456,17 @@ export default class Palette extends View {
   async revert(cx) {
     if (this.mode !== "themes" || this.kept) return;
     this.gen++;
-    if (!await this.restoreThemeSettings(cx)) return;
-    run("app.theme", { name: this.original });
-    if (!await this.restoreThemeSettings(cx)) return;
+    if (!this.closing) this.closing = true;
+    if (!await this.restoreThemeSettings(cx)) {
+      this.closing = false;
+      return;
+    }
+    run("layout.set", { layout: this.originalLayout });
+    await sleep(cx, 100);
+    if (!await this.restoreThemeSettings(cx)) {
+      this.closing = false;
+      return;
+    }
     this.applied = this.original;
     for (const name of [...this.installed]) this.drop(name);
   }
@@ -652,6 +663,7 @@ export default class Palette extends View {
       .track_focus(this.handle)
       .on_mouse_down_out((_event, cx) => {
         cx.stop_propagation();
+        this.closing = true;
         cx.spawn(async (cx) => {
           await this.revert(cx);
           closeOverlay(props().overlay);
@@ -666,6 +678,7 @@ export default class Palette extends View {
         const k = e.key;
         const ctrl = e.modifiers.control;
         if (k === "escape") {
+          this.closing = true;
           cx.spawn(async (cx) => {
             await this.revert(cx);
             closeOverlay(props().overlay);
