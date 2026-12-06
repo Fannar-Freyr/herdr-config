@@ -115,6 +115,11 @@ function recent() {
   try { return JSON.parse(localStorage.getItem("recent") ?? "[]"); } catch { return []; }
 }
 
+function favoriteThemes() {
+  try { return new Set(JSON.parse(localStorage.getItem("favoriteThemes") ?? "[]")); }
+  catch { return new Set(); }
+}
+
 export default class Palette extends View {
   init(_props, cx) {
     this.mode = "commands";
@@ -127,6 +132,7 @@ export default class Palette extends View {
     this.filter();
     this.library = null;
     this.installed = new Set();
+    this.favorites = favoriteThemes();
     cx.timer.after(600, () => this.input.focus());
     cx.spawn(async (cx) => {
       this.library = await this.loadLibrary();
@@ -206,7 +212,10 @@ export default class Palette extends View {
       this.moved(cx);
       cx.notify();
     });
-    input.on("submit", (_e, cx) => this.choose(this.list[this.at], cx));
+    input.on("submit", (e, cx) => {
+      if (this.mode === "themes" && e.secondary) this.toggleFavorite(cx);
+      else this.choose(this.list[this.at], cx);
+    });
     input.focus();
     return input;
   }
@@ -372,21 +381,42 @@ export default class Palette extends View {
     const keep = this.list?.[this.at]?.theme?.name ?? this.original;
     const installed = themes();
     const names = new Set(installed.map((t) => t.name));
-    const rank = (t) => (PRESETS.includes(t.name) ? PRESETS.indexOf(t.name) : PRESETS.length);
+    const rank = (t) => this.favorites.has(t.name) ? -1 : PRESETS.includes(t.name) ? PRESETS.indexOf(t.name) : PRESETS.length;
     const all = [...installed, ...[...(this.library?.values() ?? [])].filter((t) => !names.has(t.name))]
       .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-    const mine = all.filter((t) => t.light !== this.dark);
-    const other = all.filter((t) => t.light === this.dark);
-    this.themeEntries = [...mine, ...other].map((t) => ({
+    const favorites = all.filter((t) => this.favorites.has(t.name));
+    const regular = all.filter((t) => !this.favorites.has(t.name));
+    const mine = regular.filter((t) => t.light !== this.dark);
+    const other = regular.filter((t) => t.light === this.dark);
+    this.themeEntries = [...favorites, ...mine, ...other].map((t) => ({
       id: t.name,
       title: t.name.replace(/-/g, " "),
       about: t.light ? "light" : "dark",
       hay: `${t.name.replace(/-/g, " ")} ${t.name}`.toLowerCase(),
+      favorite: this.favorites.has(t.name),
       theme: t,
     }));
     this.filter();
     this.at = Math.max(0, this.list.findIndex((e) => e.theme.name === keep));
     this.reveal();
+  }
+
+  toggleFavorite(cx) {
+    if (this.mode !== "themes") return;
+    const entry = this.list[this.at];
+    if (!entry?.theme) return;
+    const name = entry.theme.name;
+    if (this.favorites.has(name)) this.favorites.delete(name);
+    else this.favorites.add(name);
+    localStorage.setItem("favoriteThemes", JSON.stringify([...this.favorites]));
+    this.buildThemes();
+    notify({
+      title: this.favorites.has(name) ? "Theme favorited" : "Theme unfavorited",
+      body: entry.title,
+      level: "success",
+      timeout: 1800,
+    });
+    cx.notify();
   }
 
   async leaveThemes(cx) {
@@ -577,6 +607,9 @@ export default class Palette extends View {
         ))
         .child(div().flex_none().text_color(t.foreground).child(e.title))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(e.about ?? ""))
+        .when(!!th && this.favorites.has(th.name), (el) => el.child(
+          div().id(`favorite-${th.name}`).flex_none().text_size(12).text_color(t.ansi3 ?? t.accent).tooltip("Favorite · Ctrl+Enter to remove").child("★"),
+        ))
         .when(!!th && th.name === this.original, (el) => el.child(div().text_color(t.accent).child("✓")))
         .when(!!e.recent, (el) => el.child(div().text_size(11).text_color(t.dim).child("recent")))
         .when(!!e.key, (el) => el.child(kbd(e.key)));
@@ -628,7 +661,7 @@ export default class Palette extends View {
         h_flex().items_center().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(themesMode ? "Themes" : saveMode ? "Save space layout" : "Commands"))
           .child(div().flex_1().text_size(11.5).text_color(t.dim).child(n ? `${this.at + 1} / ${n}` : ""))
-          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "↑↓ preview · Enter keep · Esc undo · ⌫ back" : saveMode ? "Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
+          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "↑↓ preview · Enter keep · Ctrl+Enter ★ favorite · Esc undo · ⌫ back" : saveMode ? "Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
       )
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
