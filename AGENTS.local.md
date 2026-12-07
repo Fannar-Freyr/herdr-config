@@ -30,6 +30,10 @@
   else origin/main or origin/master). Without `base`, it behaves like the shipped mod
   (branches from the checkout's HEAD). Herdr's right-click "New worktree" still uses
   the shipped mod.
+- Agent status ring: each space mark (disc + 1.5 px ring, `spaceMark` in `main.js`) is painted
+  as two paths in one 26 px box. Working breathes the ring's opacity, while blocked and done keep
+  it steady (`tone` colours). Don't go back to a bordered div around a separate avatar div: the
+  two boxes snap to pixels on their own, so the ring ends up ~1 px off-centre at some zooms.
 
 ## Agent notifications (Windows)
 

@@ -4,10 +4,10 @@
 // click and its + opens a menu: a new space there, or (in a repo) a new space
 // on a new worktree branched from the remote's default branch, both set up with
 // the default space layout profile when there is one. After a space's name, only what's
-// unusual: branch, ahead/behind. Agent state lives in the agents list, not here.
+// unusual: branch, ahead/behind, and a ring on the mark while an agent works, waits or is done.
 // Click to switch, right-click for its menu, drag to reorder within its group.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
 
@@ -88,6 +88,33 @@ function spaceAvatar(name) {
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
+}
+
+// The space mark and its status ring are painted as paths in one box, so they share an origin
+// and stay concentric at any zoom (separate layout boxes snap to pixels on their own).
+// The ring breathes while an agent works, and is steady when one waits or has finished.
+const MARK_BOX = 26;
+const RING = new Set(["working", "blocked", "done"]);
+function circlePath(b, cx, cy, r) {
+  const k = 0.5522847498 * r;
+  return b.move_to(cx + r, cy)
+    .cubic_bezier_to(cx, cy + r, cx + r, cy + k, cx + k, cy + r)
+    .cubic_bezier_to(cx - r, cy, cx - k, cy + r, cx - r, cy + k)
+    .cubic_bezier_to(cx, cy - r, cx - r, cy - k, cx - k, cy - r)
+    .cubic_bezier_to(cx + r, cy, cx + k, cy - r, cx + r, cy - k)
+    .close();
+}
+const DISC = circlePath(PathBuilder.fill(), 13, 13, 10).build();
+const RING_PATH = circlePath(PathBuilder.stroke(1.5), 13, 13, 12.25).build();
+const layer = (path, color) => globalThis.window.paint_path(path, color).absolute().inset_0().size_full();
+function spaceMark(t, w, fill) {
+  return div().relative().size(MARK_BOX).flex_none()
+    .child(layer(DISC, fill))
+    .when(RING.has(w.status), (el) => el.child(div().id(`ring-${w.id}`).absolute().inset_0()
+      .when(w.status === "working", (r) => r.loop("opacity", { from: 0.25, to: 0.85, period: 1800 }))
+      .child(layer(RING_PATH, tone(t, w.status)))))
+    .child(h_flex().absolute().inset_0().items_center().justify_center()
+      .text_size(12).font_semibold().text_color("#ffffff").child(spaceAvatar(w.name)));
 }
 
 export function tone(t, status) {
@@ -565,7 +592,7 @@ export default class Spaces extends View {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .pl(8 + GROUP_INDENT)
+      .pl(5 + GROUP_INDENT)
       .pr(8)
       .h(line ? ROW_HEIGHT_GIT : ROW_HEIGHT)
       .flex_none()
@@ -606,9 +633,9 @@ export default class Spaces extends View {
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
-          .gap(9)
+          .gap(6)
           .items_center()
-          .child(h_flex().size(20).flex_none().rounded_full().bg(fill).items_center().justify_center().text_size(12).font_semibold().text_color("#ffffff").child(spaceAvatar(w.name)))
+          .child(spaceMark(t, w, fill))
           .child(v_flex().flex_1().min_w(0)
             .child(div().truncate().text_color(t.foreground).child(w.name))
             .when(Boolean(line), (el) => el.child(line))),
