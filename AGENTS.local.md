@@ -7,7 +7,8 @@
 - `themes/` holds only Herdr's own (`atom-one-dark`, `win98`) and the themes layouts use.
 - The `palette` mod (Ctrl+Shift+P → Browse themes…) lists both folders. Previewing or
   picking a library theme copies it into `themes/`. Each time the palette opens, it
-  removes unedited copies that no layout or setting names.
+  removes unedited copies that no layout or setting names. Search prefixes filter the
+  list: `f:`/`favorites:`/`favourites:`, `l:`/`light:`, `d:`/`dark:` (e.g. `d: cat`).
 - Theme browser rollback (Esc / click outside): `app.theme` only writes the active
   layout's theme pick in `layouts/.state/` (the half matching the theme's lightness);
   previews also set `appearance` in settings.json. The undo re-runs `app.theme` with the

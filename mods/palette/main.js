@@ -129,6 +129,13 @@ function editSettings(edit) {
   return done;
 }
 
+// Prefixes in the theme browser's search: "f:", "l:", "d:" (or the whole word).
+const THEME_FILTERS = {
+  f: (e) => e.favorite,
+  l: (e) => e.theme.light,
+  d: (e) => !e.theme.light,
+};
+
 function favoriteThemes() {
   try { return new Set(JSON.parse(localStorage.getItem("favoriteThemes") ?? "[]")); }
   catch { return new Set(); }
@@ -302,8 +309,16 @@ export default class Palette extends View {
 
   filter() {
     if (this.mode === "save") return this.saveChoices();
-    const q = this.input.value().trim().toLowerCase();
-    const src = this.mode === "themes" ? this.themeEntries : this.entries;
+    let q = this.input.value().trim().toLowerCase();
+    let src = this.mode === "themes" ? this.themeEntries : this.entries;
+    if (this.mode === "themes") {
+      const m = q.match(/^(f|favorites|favourites|l|light|d|dark):\s*/);
+      if (m) {
+        const only = THEME_FILTERS[m[1][0]];
+        src = src.filter(only);
+        q = q.slice(m[0].length);
+      }
+    }
     if (!q) {
       if (this.mode === "commands") {
         const pos = new Map(recent().map((id, i) => [id, i]));
@@ -702,7 +717,7 @@ export default class Palette extends View {
         h_flex().items_center().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(themesMode ? "Themes" : saveMode ? "Save space layout" : "Commands"))
           .child(div().flex_1().text_size(11.5).text_color(t.dim).child(n ? `${this.at + 1} / ${n}` : ""))
-          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "↑↓ preview · Enter keep · Ctrl+Enter ★ favorite · Esc undo · ⌫ back" : saveMode ? "Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
+          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "f: l: d: filter · ↑↓ preview · Enter keep · Ctrl+Enter ★ · Esc undo · ⌫ back" : saveMode ? "Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
       )
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
