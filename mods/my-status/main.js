@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, exec, nextCommand, settings } from "herdr";
+import { spaces, theme, run, window, keys, focused, panes, exec, nextCommand, settings } from "herdr";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
 import { PullRequest } from "./pr.js";
@@ -21,7 +21,7 @@ export default class WorkspaceStatus extends View {
     // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
     this.chip = null; this.chipSeq = 0;
     this.fx = {}; this.fxSeq = 0;
-    cx.timer.every(3000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), spaces().find(s => s.active)?.branch, cx); } });
+    cx.timer.every(3000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), this.branch(), cx); } });
     // Lives here because the status bar is always on screen.
     this.alerts = new AgentAlerts();
     // Space layout profiles: asked for by the palette, the sidebar and my-worktree.
@@ -33,13 +33,30 @@ export default class WorkspaceStatus extends View {
     });
   }
 
-  // The focused terminal's folder in the shown space, else the space's own.
+  // The focused terminal's folder in the shown space. A focused mod pane (files, changes)
+  // has none: then the terminal last focused in that tab, any terminal in the tab, any in
+  // the space, and last the space's own folder.
   where() {
     const space = spaces().find(s => s.active);
     if (!space) return null;
     const f = focused();
-    const cwd = (f?.space === space.id && f.cwd) || space.folder;
+    this.lastCwd ??= {};
+    if (f?.space === space.id && f.cwd && f.tab) this.lastCwd[f.tab] = f.cwd;
+    let cwd = f?.space === space.id ? f.cwd : null;
+    if (!cwd) {
+      const tabs = new Set(space.tabs.map(t => t.id));
+      const tab = f?.space === space.id ? f.tab : space.tabs.find(t => t.active)?.id;
+      const terms = panes().filter(p => tabs.has(p.tab) && p.terminal && p.cwd);
+      cwd = (tab && this.lastCwd[tab] && terms.some(p => p.tab === tab && p.cwd === this.lastCwd[tab]) ? this.lastCwd[tab] : null)
+        ?? terms.find(p => p.tab === tab)?.cwd ?? terms[0]?.cwd ?? space.folder;
+    }
     return cwd ? { cwd, on: space.machine ?? null } : null;
+  }
+
+  // Herdr's space branch is the first shown terminal's: none while a mod pane has focus.
+  // The bar's own git read of where() knows it then.
+  branch() {
+    return this.git?.branch ?? spaces().find(s => s.active)?.branch ?? null;
   }
 
   refresh(cx) {
@@ -54,7 +71,10 @@ export default class WorkspaceStatus extends View {
         const r = await exec("git", ["--no-optional-locks", "status", "--porcelain", "--branch"], { cwd: at.cwd, on: at.on, timeout: 5000 });
         if (r.code === 0) {
           const [head = "", ...rest] = r.stdout.split("\n");
+          // "## main...origin/main [ahead 1]", "## No commits yet on main", "## HEAD (no branch)".
+          const branch = /^## (?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.|$| \[)/.exec(head)?.[1];
           git = {
+            branch: branch && !branch.startsWith("HEAD (") ? branch : null,
             changed: rest.filter(Boolean).length,
             ahead: Number(/ahead (\d+)/.exec(head)?.[1] ?? 0),
             behind: Number(/behind (\d+)/.exec(head)?.[1] ?? 0),
@@ -173,14 +193,15 @@ export default class WorkspaceStatus extends View {
     const space = spaces().find(s => s.active);
     const at = this.where();
     if ((at ? JSON.stringify(at) : null) !== this.key) this.refresh(cx);
-    this.pr.tick(at, space?.branch, cx, true);
+    this.pr.tick(at, this.branch(), cx, true);
+    const branch = this.branch();
     this.motion(cx);
     const g = this.git;
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : localLabel()))
-      .when(Boolean(space?.branch), el => el.child(h_flex().gap(10).items_center()
-        .child(label("branch", space.branch))
+      .when(Boolean(branch), el => el.child(h_flex().gap(10).items_center()
+        .child(label("branch", branch))
         .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
         .when(Boolean(this.chip), el => el.child(this.prChips(t)))))
       .child(div().flex_1())
