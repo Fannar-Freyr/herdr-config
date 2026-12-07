@@ -22,8 +22,11 @@
 
 ## Spaces group menu and my-worktree
 
-- `mods/my-spaces`: a repo/folder group's `+` opens a Popover menu: "New space"
-  (`space.new` in the group's folder) and, for git repos only, "New worktree".
+- `mods/my-spaces`: right-clicking a repo/folder group header opens a Popover menu
+  (anchored to a zero-width trigger at the header's right end; there is no `+`): "New space"
+  (`space.new` in the group's folder) and, for git repos only, "New worktree". Left-click
+  folds; the fold chevron sits at the header's right end. Spaces under a group are indented
+  `GROUP_INDENT` = 4 px.
 - "New worktree" opens `mods/my-worktree` (a clone of the shipped worktree mod)
   with `base: "default"`: it runs `git fetch <remote>`, then
   `git worktree add --no-track -b <branch> <path> <remote>/<default>` (origin/HEAD,

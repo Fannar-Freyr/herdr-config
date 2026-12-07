@@ -1,7 +1,7 @@
 // Workspace spaces: stable colored avatars, listed under the repo their first
 // terminal is in now (its main checkout and every worktree together), else under
 // their folder; grouped by machine when more than one is known. A group folds on
-// click and its + opens a menu: a new space there, or (in a repo) a new space
+// click (chevron on the right) and right-click opens a menu: a new space there, or (in a repo) a new space
 // on a new worktree branched from the remote's default branch, both set up with
 // the default space layout profile when there is one. After a space's name, only what's
 // unusual: branch, ahead/behind, and a ring on the mark while an agent works, waits or is done.
@@ -43,7 +43,7 @@ function place(s, ps) {
 const ROW_HEIGHT = 28;
 // A row whose git line shows under the name.
 const ROW_HEIGHT_GIT = 42;
-const GROUP_INDENT = 14;
+const GROUP_INDENT = 4;
 const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
@@ -508,7 +508,7 @@ export default class Spaces extends View {
     return { items, active };
   }
 
-  // A repo's or folder's row: click folds it, + opens its new-space menu.
+  // A repo's or folder's row: click folds it (chevron on the right), right-click opens its new-space menu.
   groupHeader(group, members, t) {
     const folded = this.foldedGroups.has(group.key);
     const id = `group-${[...group.key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`;
@@ -516,18 +516,21 @@ export default class Spaces extends View {
       open ? this.foldedGroups.delete(group.key) : this.foldedGroups.add(group.key);
       localStorage.setItem("groups.folded", JSON.stringify([...this.foldedGroups]));
     };
-    return h_flex().id(id).h(26).flex_none().mt(4).pl(4).pr(4).gap(6).items_center().rounded(6)
+    return h_flex().id(id).h(26).flex_none().mt(4).pl(8).pr(8).gap(6).items_center().rounded(6)
       .text_size(12.5).font_semibold().text_color(members.some((r) => r.w.active) ? t.foreground : t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(this.groupMenu === group.key, (el) => el.bg(t.hover))
       .on_click((_e, cx) => { fold(folded); cx.notify(); })
-      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
+      .on_mouse_down("right", (_e, cx) => { this.groupMenu = group.key; cx.notify(); })
       .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().tooltip(group.folder || "~").child(group.label))
       .when(folded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(members.length))))
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
       .child(this.groupMenuButton(group, id, fold, t));
   }
 
-  // The group's + and its menu. "New worktree" only in a repo: it opens the
+  // The group's menu, opened by a right-click on its header and anchored to an empty spot at
+  // the header's right end. "New worktree" only in a repo: it opens the
   // my-worktree dialog, which fetches and branches from origin's default branch.
   groupMenuButton(group, id, fold, t) {
     const open = this.groupMenu === group.key;
@@ -547,11 +550,7 @@ export default class Spaces extends View {
     return div().id(`${id}-menu`).flex_none().on_click((_e, cx) => cx.stop_propagation())
       .child(Popover.new(`${id}-pop`).anchor("top_right").open(open)
         .on_open_change((value, cx) => { this.groupMenu = value ? group.key : null; cx.notify(); })
-        .trigger(div().id(`${id}-new`).size(20).flex().items_center().justify_center().rounded(4)
-          .text_color(open ? t.foreground : t.dim).when(open, (el) => el.bg(t.hover))
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(`New in ${group.label}`)
-          .child(svg("mods/workspace-chrome/plus.svg").size(12)))
+        .trigger(div().id(`${id}-new`).w(0).h(20))
         .content(v_flex().mt(4).w(170).p(4).gap(1).bg(t.popover).border_1().border_color(t.border).rounded(8).shadow_lg()
           .text_size(12.8).font_normal().children(items)));
   }
