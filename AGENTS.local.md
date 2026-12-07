@@ -129,6 +129,7 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
   terminal last focused in that tab, then any terminal in the tab or space, then the space's folder. The branch
   comes from the bar's own `git status --branch` (`branch()`), since Herdr's `space.branch` is empty while a mod
   pane has focus.
+- Copilot agents: Copilot CLI can move to another folder (worktree) inside its session while its process and terminal cwd stay put. `mods/my-status/agent-dirs.js` finds the session whose `~/.copilot/session-state/<id>/inuse.<pid>.lock` belongs to the terminal's foreground pid (`hc get <t> --json`) or its child, and reads `execution_directory` from `execution-directory.json`. `where()` uses that folder for a Copilot terminal (`agents()` app `copilot`). It checks at most every 3 s per terminal.
 - Space switches are instant: `main.js` keeps each folder's last git read (`reads`, `current()`), and `pr.js` keeps each folder and branch's last PR read. The kept values show at once while a fresh read goes out. Each key is read on its own (`busy` is a Set), so a read still running for another space doesn't hold the new one back.
 - `mods/my-status/pr.js` (`PullRequest`) runs one `gh api graphql` in the space's folder on its machine. `{owner}` and `{repo}` are filled in by gh and must be passed with `-F`; the branch is passed as plain text with `-f`. It polls every 60s, every 20s while CI is running or Copilot is reviewing, and right away when the folder or branch changes.
 - Chips after the branch name:

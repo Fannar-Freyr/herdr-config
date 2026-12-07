@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, panes, exec, nextCommand, settings } from "herdr";
+import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings } from "herdr";
+import { AgentDirs } from "./agent-dirs.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
 import { PullRequest } from "./pr.js";
@@ -19,6 +20,7 @@ export default class WorkspaceStatus extends View {
     this.key = null;
     // Each folder's last git read, so switching spaces shows it at once (not the last space's).
     this.reads = new Map();
+    this.agentDirs = new AgentDirs();
     this.pr = new PullRequest();
     // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
     this.chip = null; this.chipSeq = 0;
@@ -37,20 +39,26 @@ export default class WorkspaceStatus extends View {
 
   // The focused terminal's folder in the shown space. A focused mod pane (files, changes)
   // has none: then the terminal last focused in that tab, any terminal in the tab, any in
-  // the space, and last the space's own folder.
-  where() {
+  // the space, and last the space's own folder. A Copilot agent's own folder wins over its
+  // terminal's when it has moved (agent-dirs.js); with a `cx`, that is checked again.
+  where(cx = null) {
     const space = spaces().find(s => s.active);
     if (!space) return null;
     const f = focused();
-    this.lastCwd ??= {};
-    if (f?.space === space.id && f.cwd && f.tab) this.lastCwd[f.tab] = f.cwd;
-    let cwd = f?.space === space.id ? f.cwd : null;
-    if (!cwd) {
+    this.lastTerm ??= {};
+    if (f?.space === space.id && f.cwd && f.tab && f.terminal) this.lastTerm[f.tab] = f.terminal;
+    let cwd = null, term = null;
+    if (f?.space === space.id && f.cwd) { cwd = f.cwd; term = f.terminal; }
+    else {
       const tabs = new Set(space.tabs.map(t => t.id));
       const tab = f?.space === space.id ? f.tab : space.tabs.find(t => t.active)?.id;
       const terms = panes().filter(p => tabs.has(p.tab) && p.terminal && p.cwd);
-      cwd = (tab && this.lastCwd[tab] && terms.some(p => p.tab === tab && p.cwd === this.lastCwd[tab]) ? this.lastCwd[tab] : null)
-        ?? terms.find(p => p.tab === tab)?.cwd ?? terms[0]?.cwd ?? space.folder;
+      const p = terms.find(p => p.tab === tab && p.terminal === this.lastTerm[tab]) ?? terms.find(p => p.tab === tab) ?? terms[0];
+      cwd = p?.cwd ?? space.folder; term = p?.terminal ?? null;
+    }
+    if (term && agents().find(a => a.address === term)?.app === "copilot") {
+      if (cx) this.agentDirs.tick(term, space.machine ?? null, cx);
+      cwd = this.agentDirs.get(term) ?? cwd;
     }
     return cwd ? { cwd, on: space.machine ?? null } : null;
   }
@@ -70,7 +78,7 @@ export default class WorkspaceStatus extends View {
   }
 
   refresh(cx) {
-    const at = this.where();
+    const at = this.where(cx);
     const key = at ? JSON.stringify(at) : null;
     if (this.busy) { this.again = true; return; }
     if (!at) { this.git = null; this.key = null; return; }
@@ -202,7 +210,7 @@ export default class WorkspaceStatus extends View {
   render(cx) {
     const t = theme();
     const space = spaces().find(s => s.active);
-    const at = this.where();
+    const at = this.where(cx);
     if ((at ? JSON.stringify(at) : null) !== this.key) this.refresh(cx);
     this.pr.tick(at, this.branch(), cx, true);
     const branch = this.branch();
