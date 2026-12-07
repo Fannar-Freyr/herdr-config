@@ -11,14 +11,21 @@ const QUERY = [
   "review: search(type: ISSUE, query: $review, first: 50) { nodes { ...P } } }",
   "fragment P on PullRequest { number title titleHTML url isDraft updatedAt reviewDecision",
   "repository { nameWithOwner } author { login }",
-  "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }",
+  "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
+  // Local addition: Copilot reviewing and unresolved review threads, as my-status's pr.js reads them.
+  "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on Bot { login } } } }",
+  "reviewThreads(first: 100) { nodes { isResolved } }",
+  "timelineItems(last: 40, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, PULL_REQUEST_REVIEW]) { nodes { __typename",
+  "... on ReviewRequestedEvent { requestedReviewer { ... on Bot { login } } }",
+  "... on ReviewRequestRemovedEvent { requestedReviewer { ... on Bot { login } } }",
+  "... on PullRequestReview { author { login } } } } }",
 ].join(" ");
 const MINE = "is:pr is:open author:@me archived:false sort:updated-desc";
 const REVIEW = "is:pr is:open user-review-requested:@me archived:false -author:app/dependabot sort:updated-desc";
 // Skipped and neutral checks count as passed in GitHub's rollup.
 const CHECKS = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail", PENDING: "running", EXPECTED: "running" };
 
-// How often to read again: normally, while a check runs, and after a failed read.
+// How often to read again: normally, while a check runs or Copilot reviews, and after a failed read.
 const EVERY = 60000, RUNNING = 20000, FAILED = 180000;
 
 const reads = new Map();
@@ -34,12 +41,26 @@ function plain(html, title) {
     .trim() || title;
 }
 
+// Copilot's request stays until its review is posted; the timeline backs that up.
+const isCopilot = (login) => /copilot/i.test(login ?? "");
+function reviewing(n) {
+  let last = null;
+  for (const e of n.timelineItems?.nodes ?? []) {
+    const who = e.__typename === "PullRequestReview" ? e.author?.login : e.requestedReviewer?.login;
+    if (isCopilot(who)) last = e.__typename;
+  }
+  return (n.reviewRequests?.nodes ?? []).some((r) => r.requestedReviewer?.__typename === "Bot" && isCopilot(r.requestedReviewer.login))
+    || last === "ReviewRequestedEvent";
+}
+
 function shape(n) {
   return {
     number: n.number, title: plain(n.titleHTML, n.title), url: n.url, draft: Boolean(n.isDraft),
     repo: n.repository?.nameWithOwner ?? "", author: n.author?.login ?? "ghost",
     updated: Date.parse(n.updatedAt) / 1000, review: n.reviewDecision ?? null,
     checks: CHECKS[n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state] ?? null,
+    reviewing: reviewing(n),
+    unresolved: (n.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved).length,
   };
 }
 
@@ -91,7 +112,7 @@ export async function fetch(on, r) {
     if (!d) throw new Error("GitHub sent no data");
     const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map(shape);
     r.data = { mine: list(d.mine), review: list(d.review) };
-    r.running = [...r.data.mine, ...r.data.review].some((p) => p.checks === "running");
+    r.running = [...r.data.mine, ...r.data.review].some((p) => p.checks === "running" || p.reviewing);
     for (const p of [...r.data.mine, ...r.data.review]) if (p.checks) publish(`${p.repo}#${p.number}`, p.checks);
     r.error = null;
   } catch (e) { r.error = String(e?.message ?? e); }
