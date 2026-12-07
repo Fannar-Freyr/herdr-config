@@ -93,6 +93,7 @@ Opening it: the palette entry "Open file tree" (`mods/palette/main.js`, id `file
 
 ## git-panel tweaks
 
+- PR check dots: pass `ansi2`, running `ansi3`, fail `ansi1`, the same as my-status. Not `t.blocked` for running: it is red in some themes.
 `mods/git-panel/main.js` `head()`: no "Git Panel" title (the repo name leads), and the Graph/Refs tabs use the filetree's Tree/Recent style (icon, label only on the selected one, `t.selected` when on, no container background).
 
 WSL mode: Herdr's `watchFolder` never fires inside the distro, so `watch()` uses `distroWatch()` (`mods/git-panel/distro-watch.js`) for distro folders (`inDistro`). It's a `python3 -c` inotify watcher that exits on the first change (or after 9 min) and prints the paths. It skips git-ignored folders and `.git` except HEAD, index, refs and worktrees, and ignores `*.lock`. `cancel()` touches a stop file in `/tmp`. Over 8000 folders it exits 3 and the panel falls back to its 15 s timer.

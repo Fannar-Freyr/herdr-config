@@ -96,7 +96,7 @@ function unwrap(text) {
 // How a repository stands, from its status: { branch, changes (files), ahead, behind }.
 const stands = (st) => ({ branch: st.branch, changes: new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size, ahead: st.ahead, behind: st.behind });
 const markColor = (t, mark) => (mark === "A" || mark === "U" ? t.ansi2 : mark === "D" || mark === "!" ? t.ansi1 : t.blocked);
-const checkColor = (t, state) => (state === "fail" ? t.ansi1 : state === "running" ? t.blocked : t.ansi2);
+const checkColor = (t, state) => (state === "fail" ? t.ansi1 : state === "running" ? t.ansi3 : t.ansi2);
 const branchPill = (p) => p.kind === "head" || p.kind === "remote";
 
 // A mod pane (the diff, the editor) is in no folder: while one has the focus, the panel goes
