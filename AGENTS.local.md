@@ -8,6 +8,16 @@
 - The `palette` mod (Ctrl+Shift+P → Browse themes…) lists both folders. Previewing or
   picking a library theme copies it into `themes/`. Each time the palette opens, it
   removes unedited copies that no layout or setting names.
+- **Known issue — theme browser rollback:** clicking outside after previewing a theme
+  can persist or restore an unintended light/dark theme. Recently this left
+  `karazuri-kami` or `paper` active, or visibly changed light → dark → light within
+  about two seconds. The palette has tried generation cancellation, app-owned cleanup,
+  full layout snapshot restoration, and per-appearance restoration; none has fixed
+  the live behavior. The next investigation should trace `app.theme`, `appearance`,
+  layout click-state, overlay dismissal and async task lifetime together. Reproduce
+  with a dark theme active, preview another theme, dismiss outside, and inspect both
+  `settings.json` and the active layout's `.state` file before and after. A passing
+  `herdr-app check` alone is not sufficient.
 
 ## Spaces group menu and my-worktree
 

@@ -1,0 +1,16 @@
+{
+  "place": "none",
+  "title": "GPUI UI",
+  "palette": [
+    {
+      "title": "GPUI UI showcase",
+      "command": "tab.new",
+      "args": {
+        "name": "GPUI UI",
+        "mod": "gpui-ui"
+      },
+      "group": "Showcase",
+      "words": "gpui ui controls forms buttons toggles inputs cards dialogs demo"
+    }
+  ]
+}
