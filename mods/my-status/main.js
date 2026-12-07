@@ -17,6 +17,8 @@ export default class WorkspaceStatus extends View {
   init(_props, cx) {
     this.git = null;
     this.key = null;
+    // Each folder's last git read, so switching spaces shows it at once (not the last space's).
+    this.reads = new Map();
     this.pr = new PullRequest();
     // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
     this.chip = null; this.chipSeq = 0;
@@ -56,7 +58,15 @@ export default class WorkspaceStatus extends View {
   // Herdr's space branch is the first shown terminal's: none while a mod pane has focus.
   // The bar's own git read of where() knows it then.
   branch() {
-    return this.git?.branch ?? spaces().find(s => s.active)?.branch ?? null;
+    return this.current()?.branch ?? spaces().find(s => s.active)?.branch ?? null;
+  }
+
+  // The git read for where() now: the latest if it's for this folder, else the one kept for it
+  // (null until it is read, then branch() uses Herdr's).
+  current() {
+    const at = this.where();
+    const key = at ? JSON.stringify(at) : null;
+    return key === this.key ? this.git : this.reads.get(key) ?? null;
   }
 
   refresh(cx) {
@@ -84,6 +94,7 @@ export default class WorkspaceStatus extends View {
       this.busy = false;
       const same = JSON.stringify(this.git) === JSON.stringify(git) && this.key === key;
       this.git = git; this.key = key;
+      if (key) { this.reads.delete(key); this.reads.set(key, git); if (this.reads.size > 40) this.reads.delete(this.reads.keys().next().value); }
       if (this.again) { this.again = false; this.refresh(cx); }
       if (!same) cx.notify();
     });
@@ -196,7 +207,7 @@ export default class WorkspaceStatus extends View {
     this.pr.tick(at, this.branch(), cx, true);
     const branch = this.branch();
     this.motion(cx);
-    const g = this.git;
+    const g = this.current();
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : localLabel()))

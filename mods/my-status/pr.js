@@ -72,19 +72,25 @@ function parse(json) {
 }
 
 export class PullRequest {
-  constructor() { this.data = null; this.key = null; this.at = 0; this.busy = false; }
+  // `reads`: each folder and branch's last read ({data, at}), shown at once when it is back on
+  // screen while a fresh read goes out. `busy`: the keys being read now.
+  constructor() { this.data = null; this.key = null; this.at = 0; this.busy = new Set(); this.reads = new Map(); }
 
   // `where` is { cwd, on }; `branch` the space's. Fetches when they change or it's time.
   // From render, pass `rendering`: cx.notify() throws there, and that render reads the reset anyway.
   tick(where, branch, cx, rendering = false) {
     const key = where && branch ? JSON.stringify([where.cwd, where.on, branch]) : null;
-    if (key !== this.key) { this.key = key; this.data = null; this.at = 0; if (!rendering) cx.notify(); }
-    if (!key || this.busy) return;
+    if (key !== this.key) {
+      const kept = this.reads.get(key);
+      this.key = key; this.data = kept?.data ?? null; this.at = 0;
+      if (!rendering) cx.notify();
+    }
+    if (!key || this.busy.has(key)) return;
     const every = this.data?.ci?.state === "running" || this.data?.reviewing ? FAST : SLOW;
     const other = this.data?.key && this.data.ci ? shared("ci.prs")?.[this.data.key] : null;
     const behind = other && other.at > this.at && other.s !== CI[this.data.ci.state] && Date.now() - this.at > AGAIN;
     if (!behind && Date.now() - this.at < every) return;
-    this.busy = true; this.at = Date.now();
+    this.busy.add(key); this.at = Date.now();
     cx.spawn(async (cx) => {
       let data = null;
       try {
@@ -92,9 +98,11 @@ export class PullRequest {
           { cwd: where.cwd, on: where.on, timeout: 15000 });
         if (r.code === 0) data = parse(JSON.parse(r.stdout));
       } catch { /* no gh, no remote, offline: show nothing */ }
-      this.busy = false;
-      if (this.key !== key) return;
+      this.busy.delete(key);
       if (data?.ci && data.state === "OPEN") publishCi(data.key, CI[data.ci.state]);
+      this.reads.delete(key); this.reads.set(key, { data, at: Date.now() });
+      if (this.reads.size > 40) this.reads.delete(this.reads.keys().next().value);
+      if (this.key !== key) return;
       if (JSON.stringify(data) !== JSON.stringify(this.data)) { this.data = data; cx.notify(); }
     });
   }

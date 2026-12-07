@@ -129,6 +129,7 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
   terminal last focused in that tab, then any terminal in the tab or space, then the space's folder. The branch
   comes from the bar's own `git status --branch` (`branch()`), since Herdr's `space.branch` is empty while a mod
   pane has focus.
+- Space switches are instant: `main.js` keeps each folder's last git read (`reads`, `current()`), and `pr.js` keeps each folder and branch's last PR read. The kept values show at once while a fresh read goes out. Each key is read on its own (`busy` is a Set), so a read still running for another space doesn't hold the new one back.
 - `mods/my-status/pr.js` (`PullRequest`) runs one `gh api graphql` in the space's folder on its machine. `{owner}` and `{repo}` are filled in by gh and must be passed with `-F`; the branch is passed as plain text with `-f`. It polls every 60s, every 20s while CI is running or Copilot is reviewing, and right away when the folder or branch changes.
 - Chips after the branch name:
   - PR icon: draft (dim), ready (ansi2), merged (ansi5), closed (ansi1). Merged and closed PRs show only the icon.
