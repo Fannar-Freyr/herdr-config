@@ -183,3 +183,9 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 ## Pane header (my-pane)
 
 `mods/my-pane` is a clone of the shipped `pane` mod (`mod.clone`), used as the pane header in `layouts/main-git.json`. Its only change: a working agent shows the orbit spinner (`orbit.svg`, `spin(1100)`), as in my-tabs and my-agents, instead of the shipped `workspace-chrome/spinner.svg`.
+
+## Sidebar header (my-chrome)
+
+- No sidebar footer: the `sidebar-footer` block (Settings row) was removed from `main-git`. Settings is a
+  cog button between search and the sidebar toggle in the `brand` block, with the accent dot when an
+  app update is ready. On the rail, the cog and search are hidden; open Settings from the palette.

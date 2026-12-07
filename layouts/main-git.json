@@ -48,19 +48,6 @@
               "min": 90
             }
           ]
-        },
-        {
-          "id": "sidebar-footer",
-          "type": "block",
-          "content": {
-            "mod": "my-chrome",
-            "props": {
-              "footer": true
-            }
-          },
-          "size": {
-            "px": 41
-          }
         }
       ],
       "size": {
