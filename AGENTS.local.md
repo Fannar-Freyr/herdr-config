@@ -33,10 +33,13 @@
   else origin/main or origin/master). Without `base`, it behaves like the shipped mod
   (branches from the checkout's HEAD). Herdr's right-click "New worktree" still uses
   the shipped mod.
-- Agent status ring: each space mark (disc + 1.5 px ring, `spaceMark` in `main.js`) is painted
-  as two paths in one 26 px box. Working breathes the ring's opacity, while blocked and done keep
-  it steady (`tone` colours). Don't go back to a bordered div around a separate avatar div: the
-  two boxes snap to pixels on their own, so the ring ends up ~1 px off-centre at some zooms.
+- Agent status badge: each space mark (`spaceMark` in `main.js`) is a plain 16 px disc with no
+  letter or emoji. While an agent works, waits or is done, a 6 px status dot sits on the upper
+  right inside a 9 px halo of the row's background: `t.background`, then `t.selected` or `t.hover`
+  on top (the row tracks hover in `this.hoverRow` for that). Working breathes the dot's opacity,
+  while blocked and done keep it steady (`tone` colours). Everything is a Bézier path in one 20 px box.
+  Don't cut a notch out of the disc instead: a polyline notch looked jagged, and a Bézier-arc one wobbly.
+  Don't use separate bordered divs either: they snap to pixels on their own and end up off-centre.
 
 ## Agent notifications (Windows)
 

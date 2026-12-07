@@ -77,24 +77,26 @@ async function both(a, b) {
 // that draws space avatars): one strong color per hue, light and dark alike.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
-// Keep the whole leading emoji in the avatar (same rule in spaces and picker).
+// A leading emoji in a space name (same rule in spaces and picker).
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
 
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
 
-// The space mark and its status ring are painted as paths in one box, so they share an origin
-// and stay concentric at any zoom (separate layout boxes snap to pixels on their own).
-// The ring breathes while an agent works, and is steady when one waits or has finished.
-const MARK_BOX = 26;
-const RING = new Set(["working", "blocked", "done"]);
+// The space mark is a plain disc. While an agent works, waits or has finished, a status dot
+// sits on its upper right like a notification badge, inside a halo of the row's own background
+// (the sidebar's, then the selected or hover tint, as the row paints them). All are paths in one
+// box, so they share an origin at any zoom. The dot breathes while an agent works, and is
+// steady when one waits or has finished.
+const MARK_BOX = 20;
+const BADGE = new Set(["working", "blocked", "done"]);
+const C = { x: 9, y: 11, r: 8 };
+const A0 = -Math.PI / 4;
+const B = { x: C.x + C.r * Math.cos(A0), y: C.y + C.r * Math.sin(A0), r: 3, halo: 4.5 };
 function circlePath(b, cx, cy, r) {
   const k = 0.5522847498 * r;
   return b.move_to(cx + r, cy)
@@ -104,17 +106,19 @@ function circlePath(b, cx, cy, r) {
     .cubic_bezier_to(cx + r, cy, cx + k, cy - r, cx + r, cy - k)
     .close();
 }
-const DISC = circlePath(PathBuilder.fill(), 13, 13, 10).build();
-const RING_PATH = circlePath(PathBuilder.stroke(1.5), 13, 13, 12.25).build();
+const DISC = circlePath(PathBuilder.fill(), C.x, C.y, C.r).build();
+const HALO = circlePath(PathBuilder.fill(), B.x, B.y, B.halo).build();
+const DOT = circlePath(PathBuilder.fill(), B.x, B.y, B.r).build();
 const layer = (path, color) => globalThis.window.paint_path(path, color).absolute().inset_0().size_full();
-function spaceMark(t, w, fill) {
+function spaceMark(t, w, fill, tint) {
   return div().relative().size(MARK_BOX).flex_none()
     .child(layer(DISC, fill))
-    .when(RING.has(w.status), (el) => el.child(div().id(`ring-${w.id}`).absolute().inset_0()
-      .when(w.status === "working", (r) => r.loop("opacity", { from: 0.25, to: 0.85, period: 1800 }))
-      .child(layer(RING_PATH, tone(t, w.status)))))
-    .child(h_flex().absolute().inset_0().items_center().justify_center()
-      .text_size(12).font_semibold().text_color("#ffffff").child(spaceAvatar(w.name)));
+    .when(BADGE.has(w.status), (el) => el
+      .child(layer(HALO, t.background))
+      .when(Boolean(tint), (h) => h.child(layer(HALO, tint)))
+      .child(div().id(`badge-${w.id}`).absolute().inset_0()
+        .when(w.status === "working", (r) => r.loop("opacity", { from: 0.35, to: 1, period: 1800 }))
+        .child(layer(DOT, tone(t, w.status)))));
 }
 
 export function tone(t, status) {
@@ -591,7 +595,7 @@ export default class Spaces extends View {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .pl(5 + GROUP_INDENT)
+      .pl(7 + GROUP_INDENT)
       .pr(8)
       .h(line ? ROW_HEIGHT_GIT : ROW_HEIGHT)
       .flex_none()
@@ -630,11 +634,15 @@ export default class Spaces extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
+      .on_hover((hovered, cx) => {
+        const next = hovered ? w.id : this.hoverRow === w.id ? null : this.hoverRow;
+        if (next !== this.hoverRow) { this.hoverRow = next; cx.notify(); }
+      })
       .child(
         h_flex()
           .gap(6)
           .items_center()
-          .child(spaceMark(t, w, fill))
+          .child(spaceMark(t, w, fill, on ? t.selected : this.hoverRow === w.id ? t.hover : null))
           .child(v_flex().flex_1().min_w(0)
             .child(div().truncate().text_color(t.foreground).child(w.name))
             .when(Boolean(line), (el) => el.child(line))),
