@@ -133,6 +133,8 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
   - Draft/ready/merged change, more unresolved threads, Copilot starting a review: that part hops 5 px up and springs back.
   - Effects are one-shot: `stage` 0 (at rest, gives the transition a start), 1 at 34 ms, 2 at 190 ms, dropped at 1 s. Each has its own element ids (`…-<n>`), so a repeat starts fresh.
 
+- CI stays in step with git-panel's PR list through shared `ci.prs` (`{"owner/repo#n": {s: "pass"|"fail"|"running", at}}`). After a read, each mod writes a PR's state when it differs from what's there. The other mod, holding an older read that disagrees, reads again at once (at most every 10 s). Both colour by GitHub's `statusCheckRollup.state`, so they can't disagree for good and re-read each other in a loop. The bar's tooltip counts come from the check contexts.
+
 ## Pane keys (IJKL, like arrows)
 
 - `alt-j/i/k/l` move focus left/up/down/right (`pane.go`), and `alt-shift-j/i/k/l` swap panes the same way (`pane.swap`). `alt-h` and `alt-shift-h` are free. Backup: `keys.json.before-ijkl-<time>`.

@@ -3,7 +3,7 @@
 // not of one of their teams). Read with `gh api graphql` on the panel's machine; one read is
 // shared by every copy of the panel.
 
-import { exec } from "herdr";
+import { exec, shared, setShared } from "herdr";
 
 const QUERY = [
   "query($mine: String!, $review: String!) {",
@@ -49,7 +49,28 @@ export function get(on) { return reads.get(on ?? "") ?? null; }
 export function due(on, now) {
   const r = get(on);
   if (!r) return true;
-  return !r.loading && now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY);
+  return !r.loading && (now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r)));
+}
+
+// Local patch: shared "ci.prs" ({"owner/repo#1": {s, at}}) keeps this list and my-status's PR
+// (its pr.js) in step. A read writes a PR's checks when they differ from what is there; a newer
+// entry from the other that disagrees with this read makes it read again at once.
+const AGAIN = 10000, KEEP = 2 * 86400000;
+function publish(key, s) {
+  const all = shared("ci.prs") ?? {};
+  if (all[key]?.s === s) return;
+  const now = Date.now(), out = {};
+  for (const [k, v] of Object.entries(all)) if (now - v.at < KEEP) out[k] = v;
+  out[key] = { s, at: now };
+  setShared("ci.prs", out);
+}
+function behind(r) {
+  const all = shared("ci.prs");
+  if (!all || !r.data) return false;
+  return [...r.data.mine, ...r.data.review].some((p) => {
+    const o = all[`${p.repo}#${p.number}`];
+    return p.checks && o && o.at > r.at && o.s !== p.checks;
+  });
 }
 
 // Marks a read as begun, or says one already is (null). `fetch` does it: started inside a
@@ -71,6 +92,7 @@ export async function fetch(on, r) {
     const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map(shape);
     r.data = { mine: list(d.mine), review: list(d.review) };
     r.running = [...r.data.mine, ...r.data.review].some((p) => p.checks === "running");
+    for (const p of [...r.data.mine, ...r.data.review]) if (p.checks) publish(`${p.repo}#${p.number}`, p.checks);
     r.error = null;
   } catch (e) { r.error = String(e?.message ?? e); }
   r.loading = false; r.at = Date.now();

@@ -135,7 +135,9 @@ export default class WorkspaceStatus extends View {
     const ci = open ? p.ci : null;
     const tint = { passed: t.ansi2, running: t.ansi3, failed: t.ansi1 };
     const dot = ci && tint[ci.state];
-    const ciTip = ci && (ci.state === "failed" ? `${ci.failed} of ${ci.total} checks failed` : ci.state === "running" ? `${ci.running} of ${ci.total} checks running` : `All ${ci.total} checks passed or skipped`);
+    // The state is GitHub's rollup and the counts are pr.js's: when they don't agree, no count.
+    const ciTip = ci && (ci.state === "failed" ? (ci.failed ? `${ci.failed} of ${ci.total} checks failed` : "Checks failed")
+      : ci.state === "running" ? (ci.running ? `${ci.running} of ${ci.total} checks running` : "Checks running") : `All ${ci.total} checks passed or skipped`);
     const icon = (name) => svg(`mods/my-status/icons/${name}.svg`).size(13).flex_none();
     // CI: the new color under a dot of the old one that fades out, and a ring that grows
     // from the dot and fades.

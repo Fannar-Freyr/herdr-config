@@ -4,25 +4,41 @@
 // {repo} from that checkout (placeholders only work with -F); the branch is the one the bar
 // shows, as a raw -f string. Every minute, every 20s while CI runs or Copilot
 // reviews, and at once when the folder or branch changes.
-import { exec } from "herdr";
+import { exec, shared, setShared } from "herdr";
 
 const QUERY = `query($owner:String!,$repo:String!,$branch:String!){repository(owner:$owner,name:$repo){
-pullRequests(headRefName:$branch,first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state isDraft
+pullRequests(headRefName:$branch,first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state isDraft repository{nameWithOwner}
 reviewRequests(first:20){nodes{requestedReviewer{__typename ... on Bot{login}}}}
 reviewThreads(first:100){nodes{isResolved}}
-commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}}
+commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}}
 timelineItems(last:40,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_EVENT,PULL_REQUEST_REVIEW]){nodes{__typename
 ... on ReviewRequestedEvent{requestedReviewer{... on Bot{login}}}
 ... on ReviewRequestRemovedEvent{requestedReviewer{... on Bot{login}}}
 ... on PullRequestReview{author{login}}}}}}}}`;
 
 const SLOW = 60000, FAST = 20000;
+
+// Local patch: shared "ci.prs" ({"owner/repo#1": {s: "pass" | "fail" | "running", at}}) keeps this bar
+// and git-panel's PR list (prs.js) in step. Each one writes a PR's CI state after a read when it
+// differs from what is there; the other, holding an older read that disagrees, reads again at once.
+const CI = { passed: "pass", failed: "fail", running: "running" };
+const AGAIN = 10000, KEEP = 2 * 86400000;
+export function publishCi(key, s) {
+  const all = shared("ci.prs") ?? {};
+  if (!key || !s || all[key]?.s === s) return;
+  const now = Date.now(), out = {};
+  for (const [k, v] of Object.entries(all)) if (now - v.at < KEEP) out[k] = v;
+  out[key] = { s, at: now };
+  setShared("ci.prs", out);
+}
 const FAILED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
 const isCopilot = (login) => /copilot/i.test(login ?? "");
 
 // Red if anything failed, else yellow if anything still runs, else green (passed, skipped,
-// neutral). Null without checks.
-function checks(contexts) {
+// neutral). Null without checks. The color is GitHub's own rollup, as git-panel's PR list shows;
+// the counts (for the tooltip) are this file's.
+const ROLLUP = { SUCCESS: "passed", FAILURE: "failed", ERROR: "failed", PENDING: "running", EXPECTED: "running" };
+function checks(contexts, rollup) {
   if (!contexts.length) return null;
   let failed = 0, running = 0;
   for (const c of contexts) {
@@ -32,7 +48,7 @@ function checks(contexts) {
     } else if (FAILED.has(c.state)) failed++;
     else if (c.state === "PENDING" || c.state === "EXPECTED") running++;
   }
-  const state = failed ? "failed" : running ? "running" : "passed";
+  const state = ROLLUP[rollup] ?? (failed ? "failed" : running ? "running" : "passed");
   return { state, failed, running, total: contexts.length };
 }
 
@@ -48,7 +64,8 @@ function parse(json) {
   const requested = (pr.reviewRequests?.nodes ?? []).some((r) => r.requestedReviewer?.__typename === "Bot" && isCopilot(r.requestedReviewer.login));
   return {
     number: pr.number, url: pr.url, state: pr.state, draft: pr.isDraft,
-    ci: checks(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []),
+    key: pr.repository?.nameWithOwner ? `${pr.repository.nameWithOwner}#${pr.number}` : null,
+    ci: checks(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [], pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
     reviewing: pr.state === "OPEN" && (requested || last === "ReviewRequestedEvent"),
     unresolved: (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved).length,
   };
@@ -64,7 +81,9 @@ export class PullRequest {
     if (key !== this.key) { this.key = key; this.data = null; this.at = 0; if (!rendering) cx.notify(); }
     if (!key || this.busy) return;
     const every = this.data?.ci?.state === "running" || this.data?.reviewing ? FAST : SLOW;
-    if (Date.now() - this.at < every) return;
+    const other = this.data?.key && this.data.ci ? shared("ci.prs")?.[this.data.key] : null;
+    const behind = other && other.at > this.at && other.s !== CI[this.data.ci.state] && Date.now() - this.at > AGAIN;
+    if (!behind && Date.now() - this.at < every) return;
     this.busy = true; this.at = Date.now();
     cx.spawn(async (cx) => {
       let data = null;
@@ -75,6 +94,7 @@ export class PullRequest {
       } catch { /* no gh, no remote, offline: show nothing */ }
       this.busy = false;
       if (this.key !== key) return;
+      if (data?.ci && data.state === "OPEN") publishCi(data.key, CI[data.ci.state]);
       if (JSON.stringify(data) !== JSON.stringify(this.data)) { this.data = data; cx.notify(); }
     });
   }
