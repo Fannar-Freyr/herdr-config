@@ -198,3 +198,9 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - No sidebar footer: the `sidebar-footer` block (Settings row) was removed from `main-git`. Settings is a
   cog button between search and the sidebar toggle in the `brand` block, with the accent dot when an
   app update is ready. On the rail, the cog and search are hidden; open Settings from the palette.
+
+## Port watcher (mods/ports)
+
+- Pane mod listing listening dev servers (`ss -ltnpH` via `python3 -c PROBE`, `probe.js`) whose process cwd is in a worktree of the shown space's repo (matched by git common dir), grouped by space, shown space first. Polls every 3 s while the window is visible, on the space's machine.
+- Click a row opens `http://localhost:<port>`; hover shows × to kill the pid; clicking another space's group header selects that space. No own heading (the pane header says "ports").
+- The `dev` space layout profile (`space-layouts.json`) puts it right of the shell under Copilot (0.68 / 0.32).
