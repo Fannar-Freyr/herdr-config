@@ -115,6 +115,20 @@ function recent() {
   try { return JSON.parse(localStorage.getItem("recent") ?? "[]"); } catch { return []; }
 }
 
+// settings.json edits run one after another, so a revert always lands after a preview's write.
+let settingsQueue = Promise.resolve();
+function editSettings(edit) {
+  const path = `${folder("")}settings.json`;
+  const done = settingsQueue.then(async () => {
+    const state = JSON.parse(await fs.readFile(path, "utf8"));
+    if (edit(state) === false) return false;
+    await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
+    return true;
+  });
+  settingsQueue = done.catch(() => {});
+  return done;
+}
+
 function favoriteThemes() {
   try { return new Set(JSON.parse(localStorage.getItem("favoriteThemes") ?? "[]")); }
   catch { return new Set(); }
@@ -195,17 +209,16 @@ export default class Palette extends View {
     return false;
   }
 
-  // Removes a copy this palette made, unless it's showing or was there before.
+  // Forgets a copy this palette made. Its file stays until the next sweep: deleting it
+  // while Herdr may still be switching away from it leaves the layout naming a missing theme.
   drop(name) {
-    if (!this.installed.has(name) || name === this.applied || name === this.original) return;
-    this.installed.delete(name);
-    fs.unlink(`${folder("themes")}/${name}.json`).catch(() => {});
+    if (name !== this.applied) this.installed.delete(name);
   }
 
-  close(cx) {
+  // Esc and clicks outside both end here; revert's commands run before its first await.
+  async close(cx) {
     if (this.closing || this.kept) return;
-    this.gen++;
-    cx.spawn(async (cx) => this.revert(cx), { owner: null });
+    await this.revert(cx);
   }
 
   makeInput(placeholder) {
@@ -364,22 +377,37 @@ export default class Palette extends View {
   enterThemes(cx) {
     this.mode = "themes";
     this.dark = !!settings().dark;
-    this.originalDark = this.dark;
-    this.originalLayout = JSON.parse(JSON.stringify(layout()));
     this.original = this.currentTheme();
     this.applied = this.original;
-    this.originalThemeSettings = {
-      appearance: settings().appearance,
-      theme: settings().theme,
-      theme_light: settings().theme_light,
-      theme_dark: settings().theme_dark,
-    };
+    this.originalAppearance = undefined;
+    editSettings((state) => {
+      this.originalAppearance = state.appearance ?? null;
+      return false;
+    }).catch(() => {});
+    this.originalPicks = this.themePicks();
+    this.touched = new Set();
     this.kept = false;
     this.closing = false;
     this.previewing = null;
     this.input = this.makeInput("Browse themes…");
     this.buildThemes();
     cx.notify();
+  }
+
+  // The light and dark theme the shown layout uses now (its theme picks included).
+  themePicks() {
+    const s = settings();
+    const picks = { light: s.theme_light ?? null, dark: s.theme_dark ?? null };
+    const th = layout()?.theme;
+    if (th && typeof th === "object") {
+      if (th.light) picks.light = th.light;
+      if (th.dark) picks.dark = th.dark;
+    } else if (typeof th === "string") {
+      picks[themes().find((t) => t.name === th)?.light ? "light" : "dark"] = th;
+    }
+    if (this.dark) picks.dark ??= this.original;
+    else picks.light ??= this.original;
+    return picks;
   }
 
   // Installed themes and the library's, this appearance's first; keeps the highlighted one.
@@ -450,45 +478,33 @@ export default class Palette extends View {
   show(name) {
     const was = this.applied;
     run("app.theme", { name });
+    const t = themes().find((x) => x.name === name);
+    if (t) this.touched.add(t.light ? "light" : "dark");
     this.applied = name;
     this.drop(was);
   }
 
+  // Puts back the theme picks and appearance at once: close() only gets 250 ms,
+  // and app.theme/settings.json are all a preview changed.
   async revert(cx) {
     if (this.mode !== "themes" || this.kept) return;
     this.gen++;
-    if (!this.closing) this.closing = true;
-    if (!await this.restoreThemeSettings(cx)) {
-      this.closing = false;
-      return;
+    this.closing = true;
+    for (const half of this.touched) {
+      const name = this.originalPicks?.[half];
+      if (name) run("app.theme", { name });
     }
-    run("layout.set", { layout: this.originalLayout });
-    await sleep(cx, 250);
-    if (!await this.restoreThemeSettings(cx)) {
-      this.closing = false;
-      return;
-    }
+    this.touched.clear();
     this.applied = this.original;
     for (const name of [...this.installed]) this.drop(name);
-  }
-
-  async restoreThemeSettings(cx) {
-    const path = `${folder("")}settings.json`;
     try {
-      const state = JSON.parse(await fs.readFile(path, "utf8"));
-      for (const [key, value] of Object.entries(this.originalThemeSettings)) {
-        if (value == null) delete state[key];
-        else state[key] = value;
-      }
-      await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
-      for (let i = 0; i < 40; i++) {
-        if (!!settings().dark === this.originalDark) return true;
-        await sleep(cx, 50);
-      }
-      return false;
+      await editSettings((state) => {
+        if (this.originalAppearance === undefined || (state.appearance ?? null) === this.originalAppearance) return false;
+        if (this.originalAppearance == null) delete state.appearance;
+        else state.appearance = this.originalAppearance;
+      });
     } catch {
-      notify({ title: "Couldn't restore themes", body: "Herdr's settings.json could not be restored.", level: "error" });
-      return false;
+      notify({ title: "Couldn't restore appearance", body: "Herdr's settings.json could not be updated.", level: "error" });
     }
   }
 
@@ -497,13 +513,13 @@ export default class Palette extends View {
     const wantedDark = value == null ? expectedDark : value === "dark";
     if ((value === current || (value == null && current == null))
       && (wantedDark == null || !!settings().dark === wantedDark)) return true;
-    const path = `${folder("")}settings.json`;
     try {
-      const state = JSON.parse(await fs.readFile(path, "utf8"));
-      if (generation != null && generation !== this.gen) return false;
-      if (value == null) delete state.appearance;
-      else state.appearance = value;
-      await fs.writeFile(path, JSON.stringify(state, null, 2) + "\n");
+      const wrote = await editSettings((state) => {
+        if (generation != null && generation !== this.gen) return false;
+        if (value == null) delete state.appearance;
+        else state.appearance = value;
+      });
+      if (!wrote) return false;
     } catch {
       notify({ title: "Couldn't switch appearance", body: "Herdr's settings.json could not be updated.", level: "error" });
       return false;
@@ -662,14 +678,6 @@ export default class Palette extends View {
     return v_flex()
       .id("palette")
       .track_focus(this.handle)
-      .on_mouse_down_out((_event, cx) => {
-        cx.stop_propagation();
-        this.closing = true;
-        cx.spawn(async (cx) => {
-          await this.revert(cx);
-          closeOverlay(this.overlay);
-        }, { owner: null });
-      })
       .w_full()
       .p(16)
       .gap(10)
@@ -679,11 +687,7 @@ export default class Palette extends View {
         const k = e.key;
         const ctrl = e.modifiers.control;
         if (k === "escape") {
-          this.closing = true;
-          cx.spawn(async (cx) => {
-            await this.revert(cx);
-            closeOverlay(this.overlay);
-          }, { owner: null });
+          closeOverlay(this.overlay);
           cx.stop_propagation();
           return;
         }

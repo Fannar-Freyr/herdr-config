@@ -8,16 +8,16 @@
 - The `palette` mod (Ctrl+Shift+P → Browse themes…) lists both folders. Previewing or
   picking a library theme copies it into `themes/`. Each time the palette opens, it
   removes unedited copies that no layout or setting names.
-- **Known issue — theme browser rollback:** clicking outside after previewing a theme
-  can persist or restore an unintended light/dark theme. Recently this left
-  `karazuri-kami` or `paper` active, or visibly changed light → dark → light within
-  about two seconds. The palette has tried generation cancellation, app-owned cleanup,
-  full layout snapshot restoration, and per-appearance restoration; none has fixed
-  the live behavior. The next investigation should trace `app.theme`, `appearance`,
-  layout click-state, overlay dismissal and async task lifetime together. Reproduce
-  with a dark theme active, preview another theme, dismiss outside, and inspect both
-  `settings.json` and the active layout's `.state` file before and after. A passing
-  `herdr-app check` alone is not sufficient.
+- Theme browser rollback (Esc / click outside): `app.theme` only writes the active
+  layout's theme pick in `layouts/.state/` (the half matching the theme's lightness);
+  previews also set `appearance` in settings.json. The undo re-runs `app.theme` with the
+  original picks (from `layout().theme`) and restores `appearance` read from the file
+  (`settings()` doesn't expose it). Rules that fixed it: let Herdr dismiss the popup
+  (no `on_mouse_down_out` with `stop_propagation`), do the undo in `close()` with no
+  sleeps (close gets 250 ms), queue all settings.json writes so the undo lands after a
+  preview's, never `layout.set` (it bakes clicks into the layout file), and never delete
+  a previewed theme file mid-session (a pick naming a missing theme rejects the whole
+  layout); the sweep at the next open removes them.
 
 ## Spaces group menu and my-worktree
 
