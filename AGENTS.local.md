@@ -113,6 +113,8 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
 
 `ctrl-shift-j` (global) runs `my-agents.attention`. `mods/my-agents/main.js` sets `this.attention` at each draw: the pane of the first row in list order whose rank (with its sub-agents) is "Needs you" (blocked), else "Done". The command runs `pane.focus` on it, as a row click does; with none it shows a "No agent needs you" toast. It works in both sorts (priority and grouped), since both draw in `list` order.
 
+`ctrl-shift-s` (global) runs `my-agents.cycle`. It goes to the next agent that isn't idle (its row's section is Needs you, Working or Done, sub-agents included) in list order, and wraps. Each draw sets `this.cycleRows`. A done agent turns idle once looked at and moves down to Idle. The next press then takes the active row now at the index that agent left (`this.cycled`). With no active agents it shows a "No active agents" toast. Ctrl+Shift+S isn't bound by Copilot CLI (its Ctrl+S stashes the prompt).
+
 ## Status bar PR info (my-status)
 
 - `mods/my-status/pr.js` (`PullRequest`) runs one `gh api graphql` in the space's folder on its machine. `{owner}` and `{repo}` are filled in by gh and must be passed with `-F`; the branch is passed as plain text with `-f`. It polls every 60s, every 20s while CI is running or Copilot is reviewing, and right away when the folder or branch changes.

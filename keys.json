@@ -41,6 +41,7 @@
     "ctrl-shift-a": "space.next",
     "ctrl-shift-q": "space.prev",
     "ctrl-shift-j": "my-agents.attention",
+    "ctrl-shift-s": "my-agents.cycle",
     "ctrl-shift-g": {
       "command": "pane.split",
       "args": {

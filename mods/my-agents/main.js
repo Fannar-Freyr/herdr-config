@@ -98,15 +98,36 @@ export default class Agents extends View {
     cx.timer.every(30000, (cx) => cx.notify());
     // Local patch: "attention" (ctrl-shift-j) does what a click on the top row in "Needs you"
     // does, else on the top row in "Done". `this.attention` is set at each draw.
+    // "cycle" (ctrl-shift-s) goes to the next agent that isn't idle, in list order, wrapping.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        if (c === "cycle") this.cycle();
         if (c !== "attention") continue;
         if (this.attention) run("pane.focus", { pane: this.attention });
         else notify({ title: "No agent needs you", level: "info", timeout: 2000 });
         cx.notify();
       }
     });
+  }
+
+  // Goes to the active row after the focused one. A done agent turns idle once looked at and
+  // moves down to Idle: then the next active row is the one now at the index it left.
+  cycle() {
+    const rows = this.cycleRows ?? [];
+    const active = rows.filter((r) => r.active);
+    if (!active.length) {
+      notify({ title: "No active agents", level: "info", timeout: 2000 });
+      return;
+    }
+    const pane = focused()?.pane;
+    const here = rows.find((r) => r.pane === pane);
+    let next;
+    if (here?.active) next = active[(active.indexOf(here) + 1) % active.length];
+    else if (here && here.address === this.cycled?.address) next = active[this.cycled.index % active.length];
+    else next = rows.find((r, i) => r.active && i > rows.indexOf(here)) ?? active[0];
+    this.cycled = { address: next.address, index: active.indexOf(next) };
+    run("pane.focus", { pane: next.pane });
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -263,6 +284,8 @@ export default class Agents extends View {
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
     this.attention = (list.find((a) => rankOf(a) === RANK.blocked) ?? list.find((a) => rankOf(a) === RANK.done))?.pane ?? null;
+    // For "cycle": every row in list order, and which are active (their section isn't Idle).
+    this.cycleRows = list.filter((a) => a.pane).map((a) => ({ address: a.address, pane: a.pane, active: rankOf(a) > RANK.idle }));
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
