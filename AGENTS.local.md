@@ -94,6 +94,7 @@ Opening it: the palette entry "Open file tree" (`mods/palette/main.js`, id `file
 ## git-panel tweaks
 
 - PR check dots: pass `ansi2`, running `ansi3`, fail `ansi1`, the same as my-status. Not `t.blocked` for running: it is red in some themes.
+- PR list reads (`tick()`, before the `active === false` return): they run while Herdr is in the background, but not while its window is hidden. The slow-git-read wait (`cost * 4`) doesn't apply to them. Earlier they stopped while Herdr wasn't the active app and after slow git reads, so a finished Copilot review stayed shown.
 - PR rows also show a pulsing Copilot icon while Copilot reviews and a comment icon with the count of unresolved review threads, like my-status. `prs.js` reads them with the same logic as `mods/my-status/pr.js` (review requests, timeline, threads) and reads every 20 s while any PR is being reviewed. The icons `copilot.svg` and `comment.svg` are copies of my-status's.
 `mods/git-panel/main.js` `head()`: no "Git Panel" title (the repo name leads), and the Graph/Refs tabs use the filetree's Tree/Recent style (icon, label only on the selected one, `t.selected` when on, no container background).
 

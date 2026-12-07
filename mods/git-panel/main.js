@@ -304,6 +304,9 @@ export default class GitPanel extends View {
     // the panel stale, and the first tick with Herdr active again reads at once. A request or a
     // command still runs, and reads after it (`act()`, `refresh`): it doesn't wait for a tick.
     // `app` is Herdr's `window()`: the name `window` is the drawing one (`paint_path`).
+    // The PR list asks GitHub, not the folder: it goes on while Herdr is in the background
+    // (not while its window is hidden) and isn't held back by a slow git read below.
+    if (app()?.visible !== false && this.root && !this.folded.prs && this.shows() && prs.due(this.on, now)) this.readPrs(cx);
     if (app()?.active === false) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
     if (!this.shows()) return;
@@ -316,7 +319,6 @@ export default class GitPanel extends View {
     if (this.stale || now - this.last > (this.on ? THERE_EVERY : HERE_EVERY)) this.refresh(cx);
     this.peek(now, cx);
     if (this.root && now - this.hubAt > (!this.hub?.repo ? HUB_AGAIN : this.hub.running ? HUB_RUNNING : HUB_EVERY)) this.readHub(cx);
-    if (this.root && !this.folded.prs && prs.due(this.on, now)) this.readPrs(cx);
     // Another copy read them.
     const prAt = prs.get(this.on)?.at;
     if (prAt !== this.prsSeen) { this.prsSeen = prAt; cx.notify(); }
