@@ -114,7 +114,8 @@ export default class Ports extends View {
     return h_flex().id(`port-${id}`).h(24).px(8).gap(7).items_center().rounded(5).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_hover((on, cx) => { this.hover = on ? id : this.hover === id ? null : this.hover; cx.notify(); })
-      .tooltip(`${url}\n${l.argv.join(" ")}\n${l.cwd}`)
+      .tooltip([url, l.top ? `Worktree: ${base(l.top)}` : null, l.top ? `Branch: ${l.branch ?? "detached"}` : null,
+        l.argv.join(" "), l.cwd].filter(Boolean).join("\n"))
       .on_click((_e, cx) => cx.open_url(url))
       .child(div().flex_none().size(6).rounded(3).bg(t.ansi2))
       .child(div().flex_none().text_color(t.accent).font_semibold().child(`:${l.port}`))
