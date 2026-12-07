@@ -270,7 +270,7 @@ export default class Palette extends View {
     add({ id: "icosahedron-split", title: "Icosahedron", about: "A flat-shaded icosahedron in a new pane right of the focused one; click it to spin", pick: () => { this.dismiss(); run("pane.split", { direction: "right", mod: "icosahedron" }); } });
     add({ id: "showcase-tab", title: "GPUI showcase", about: "Live charts and native motion: what the app draws that a terminal can't, in a new tab", pick: () => { this.dismiss(); run("tab.new", { name: "Showcase", mod: "showcase" }); } });
     add({ id: "gpui-ui-tab", title: "GPUI UI showcase", about: "Interactive forms, controls, navigation, feedback and display cards in a new tab", pick: () => { this.dismiss(); run("tab.new", { name: "GPUI UI", mod: "gpui-ui" }); } });
-    add({ id: "gpui-vectors-tab", title: "GPUI vectors", about: "Practical charts and diagrams alongside expressive native vector art, in a new tab", pick: () => { this.dismiss(); run("tab.new", { name: "GPUI Vectors", mod: "gpui-vectors" }); } });
+    add({ id: "gpui-vectors-tab", title: "GPUI vectors", about: "Vector showcase: charts, custom UI, fun art and path anatomy, in a new tab", pick: () => { this.dismiss(); run("tab.new", { name: "GPUI Vectors", mod: "gpui-vectors" }); } });
     add({ id: "gpui-editor-tab", title: "GPUI editor playground", about: "Native code editor and live rich Markdown preview with formatting and templates", pick: () => { this.dismiss(); run("tab.new", { name: "GPUI Editor", mod: "gpui-editor" }); } });
     const lay = shared("spaceLayouts.profiles");
     for (const name of lay?.names ?? []) {

@@ -144,6 +144,14 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
 - `on_size_change` sizes and mouse positions are window px: divide by `settings().zoom` before using them as path coordinates.
 - Gotcha: create `mod.json` (with `"place": "none"`) before `main.js`. A new mod hot-loaded without it was added as a block to the active layout (`layouts/main-git.json`), which had to be removed by hand.
 
+## GPUI vector showcase (gpui-vectors)
+
+- `mods/gpui-vectors`: four pages of `PathBuilder` + `window.paint_path` cards. Charts are in `charts.js`, Interface in `ui.js`, Fun in `fun.js`, Anatomy (one primitive per card) in `anatomy.js`. Shared helpers are in `draw.js`. The canvas is 360×200.
+- Opened from the palette ("GPUI Vectors"). The `page` prop (0–3) picks the start page. Pass props as JSON: `herdr-app do tab.new '{"name":"GPUI Vectors","mod":"gpui-vectors","props":{"page":2}}'`. The `--props` flag doesn't make an object. `init` can miss props, so it falls back to `props()`.
+- A render that runs over ~40 ms is interrupted, and so is `check`. Build static paths once at module load (a built Path is immutable and can be repainted), batch shapes per color, and keep command counts low. Each PathBuilder command costs ~10 µs.
+- Avoid `arc_to` arcs of about 180° or more. GPUI works out the centre from the endpoints, so any rounding turns them into pointy lenses. Use `draw.js` `arcTo`/`circle` (cubic Béziers in ≤90° pieces). Dots under ~2 px radius look like polygons.
+- `curve_to(x, y, cx, cy)` takes the end point first. `.bg()` takes colors only. There's no clip or rotate: use an `overflow_hidden` div as a clip mask. `dash_array` works on strokes only. Mouse positions are window px: divide by `settings().zoom`.
+
 ## WSL mode (Settings › Machines › This computer → distro)
 The user's mods work both before and after switching to WSL mode. In WSL mode exec without `on` runs in the distro; `appHome()` stays on Windows.
 - Windows-only branches check `!on && platform === "windows" && !settings()?.wsl`. Call Windows programs by `.exe` name; paths go through `wslpath -w`.
