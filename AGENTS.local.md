@@ -178,6 +178,7 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
 - `curve_to(x, y, cx, cy)` takes the end point first. `.bg()` takes colors only. There's no clip or rotate: use an `overflow_hidden` div as a clip mask. `dash_array` works on strokes only. Mouse positions are window px: divide by `settings().zoom`.
 
 ## WSL mode (Settings › Machines › This computer → distro)
+- Mod `exec` doesn't read `~/.bashrc`, so it has no `SSH_AUTH_SOCK`. `~/.bashrc` links keychain's agent to `~/.ssh/agent.sock`, and `~/.ssh/config` gives `github.com` `IdentityAgent ~/.ssh/agent.sock`, so mods' git over SSH (Tourist PR fetch, git-panel fetch/pull/push) can use the key.
 The user's mods work both before and after switching to WSL mode. In WSL mode exec without `on` runs in the distro; `appHome()` stays on Windows.
 - Windows-only branches check `!on && platform === "windows" && !settings()?.wsl`. Call Windows programs by `.exe` name; paths go through `wslpath -w`.
 - filetree: `winPath()` for open/reveal. VS Code for local folders uses `vscode-remote://wsl+${settings().wsl}`. Activity is read from the distro's `$HOME/.local/state/herdr-filetree`. `watchFolder` never fires for folders inside the distro (only `/mnt/...` ones), so in WSL mode `watchActivity` polls `activity.jsonl` every 300 ms. For roots in the distro (`unwatched()`), Bash writes are found with `find -newermt` (`bashWrites`), and writes refresh the tree. After switching, drop `HERDR_FILETREE_DIR=...` from `~/.copilot/hooks/herdr-filetree.json`.
@@ -216,7 +217,7 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 
 ## Tourist (mods/tourist)
 
-Guided code tours and PR reviews, from CodeyPacker/herdr-mods `tourist/` at `c171a78`.
+Guided code tours and PR reviews, from CodeyPacker/herdr-mods `tourist/` at `c171a78`. Local patch: `loadPR` in `pr.js` runs the PR fetch with `exec` directly (120 s timeout) and puts git's last error lines in the "Could not fetch PR" message.
 Opened from the command palette ("Tourist: guided code tour", from its `mod.json` `palette`; my
 Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's own); no key (upstream's
 `ctrl-shift-g` clashes with git-panel). Local patches, marked `LOCAL`; re-apply them when updating:
