@@ -182,6 +182,7 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - Windows-only branches check `!on && platform === "windows" && !settings()?.wsl`. Call Windows programs by `.exe` name; paths go through `wslpath -w`.
 - filetree: `winPath()` for open/reveal. VS Code for local folders uses `vscode-remote://wsl+${settings().wsl}`. Activity is read from the distro's `$HOME/.local/state/herdr-filetree`. `watchFolder` never fires for folders inside the distro (only `/mnt/...` ones), so in WSL mode `watchActivity` polls `activity.jsonl` every 300 ms. For roots in the distro (`unwatched()`), Bash writes are found with `find -newermt` (`bashWrites`), and writes refresh the tree. After switching, drop `HERDR_FILETREE_DIR=...` from `~/.copilot/hooks/herdr-filetree.json`.
 - file-editor/preview.js: `guest()` maps appHome's `C:\` to `/mnt/c` for exec; `host()` maps it back for fs/promises.
+  Wrap any new fs/promises call on a staged path in `host()` (e.g. `unlink(host(source))` in `readMarkdownImage`); `stamp()` skips PowerShell when `settings().wsl`.
 - my-status/space-layouts.js `exe()`: `wslpath -u` on the herdr-app.exe path, derived from appHome().
 - my-worktree: keychain fetch locally too; 0.1.20 fixes from the shipped worktree mod ported (parallel git, real errors).
 - my-spaces, my-status: local machine labelled "WSL". git-panel commit-message tool: no `cwd` in WSL mode.
