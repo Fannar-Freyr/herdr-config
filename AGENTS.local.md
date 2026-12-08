@@ -208,6 +208,7 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - Pane mod listing listening dev servers (`ss -ltnpH` via `python3 -c PROBE`, `probe.js`) whose process cwd is in a worktree of the shown space's repo (matched by git common dir), grouped by space, shown space first. Polls every 3 s while the window is visible, on the space's machine.
 - Row tooltip: URL, worktree folder name, branch, command, cwd. Click a row opens `http://localhost:<port>`; hover shows × to kill the pid; clicking another space's group header selects that space. No own heading (the pane header says "ports").
 - The `dev` space layout profile (`space-layouts.json`) puts it right of the shell under Copilot (0.68 / 0.32).
+- Every dev tab has its own ports pane, alive while hidden, so copies share one probe: module-level `probe()` in main.js reuses the running or <3 s old result for the same machine and folders. The probe skips git on `/mnt/...` folders (slow from WSL).
 
 ## Prompt editor (Ctrl+G on Copilot)
 

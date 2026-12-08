@@ -4,6 +4,8 @@
 export const PROBE = String.raw`
 import json, os, re, subprocess, sys
 def git(d):
+    # Windows drives (/mnt/c...) are slow to read from WSL, and no dev server worth listing runs there.
+    if d.startswith("/mnt/"): return {"top": None, "common": None, "branch": None}
     try:
         out = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--abbrev-ref", "HEAD"],
                              capture_output=True, text=True, timeout=3).stdout.split("\n")

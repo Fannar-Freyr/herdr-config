@@ -7,6 +7,17 @@ import { spaces, panes, exec, theme, run, window, checking } from "herdr";
 import { PROBE } from "./probe.js";
 
 const EVERY = 3000;
+// One probe for every copy (each dev tab has its own pane, alive while hidden): a copy asking
+// for the same machine and folders within EVERY gets the last answer, or waits on the one running.
+const probes = new Map();
+function probe(on, all) {
+  const key = JSON.stringify([on ?? null, all]), last = probes.get(key);
+  if (last && (last.running || Date.now() - last.at < EVERY - 250)) return last.promise;
+  const entry = { at: Date.now(), running: true };
+  entry.promise = exec("python3", ["-c", PROBE, ...all], { on, timeout: 10000 }).finally(() => { entry.running = false; entry.at = Date.now(); });
+  probes.clear(); probes.set(key, entry);
+  return entry.promise;
+}
 const RUNNERS = new Set(["node", "bun", "deno", "python", "python3", "ruby", "php", "java", "dotnet"]);
 const WRAPPERS = new Set(["npm", "npx", "pnpm", "yarn", "bunx", "exec"]);
 
@@ -62,7 +73,7 @@ export default class Ports extends View {
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("python3", ["-c", PROBE, ...all], { on, timeout: 10000 });
+        const r = await probe(on, all);
         if (r.code === 0) {
           const d = JSON.parse(r.stdout);
           const text = JSON.stringify(d);
