@@ -20,14 +20,22 @@ for i in $(seq 1 200); do
   if [ "$last" != "$prev" ] && { [ -n "$prev" ] || printf '%s' "$last" | grep -qiE '(\\(y/n\\)|\\?)[[:space:]]*:?$'; }; then printf '%s' "$out"; exit 0; fi
   sleep 0.3
 done`;
-// Per folder: worktree top, git common dir (both empty outside git), and the package.json script
-// ▶ would run there (start, else dev, else empty).
+// Per folder: worktree top, git common dir (both empty outside git), the package.json script
+// ▶ would run there (start, else dev, else empty), and the checked-out branch.
 const REPO = `for d; do
   g=$(git -C "$d" rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null | tr '\\n' '\\t')
   top=$(printf '%s' "$g" | cut -f1); [ -n "$top" ] || { top=$d; g="$d\\t\\t"; }
   s=; for k in start dev; do grep -q "\\"$k\\"[[:space:]]*:" "$top/package.json" 2>/dev/null && { s=$k; break; }; done
-  printf "%b%s\\n" "$g" "$s"
+  printf "%b%s\\t%s\\n" "$g" "$s" "$(git -C "$top" branch --show-current 2>/dev/null)"
 done`;
+
+// Before ▶ on the primary checkout: fetch, then print how many commits it is behind upstream.
+const BEHIND = `git fetch -q 2>/dev/null; git rev-list --count HEAD..@{u} 2>/dev/null || echo 0`;
+// Fast-forward, then bun install when the lockfile moved. Prints the error's last line on failure.
+const PULL = `export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
+old=$(git rev-parse HEAD) || exit 1
+git pull --ff-only -q 2>&1 || exit 1
+git diff --quiet "$old" HEAD -- bun.lock bun.lockb || bun install 2>&1 || exit 1`;
 
 const base = (p) => (p ?? "").replace(/\/+$/, "").split("/").pop();
 const mine = (addr, on) => (on ? addr.startsWith(`${on}/`) : !addr.includes("/"));
@@ -48,7 +56,11 @@ function pick(text) {
 }
 
 export default class DevServers extends View {
-  init() { this.starting = new Set(); this.errors = new Map(); }
+  init() {
+    this.starting = new Set(); this.errors = new Map();
+    // Primary checkout only: top → "fetching" | "pulling", and top → commits behind (asking to pull).
+    this.busy = new Map(); this.behind = new Map();
+  }
 
   shown() { return spaces().find((s) => s.active) ?? null; }
 
@@ -73,8 +85,8 @@ export default class DevServers extends View {
         const r = await exec("sh", ["-c", REPO, "sh", ...ask], { on, timeout: 15000 });
         const lines = r.stdout.split("\n");
         ask.forEach((f, i) => {
-          const [top, common, script] = (lines[i] ?? "").split("\t");
-          repos.set(key(f), { top: top || f, common: common || null, script: script || null });
+          const [top, common, script, branch] = (lines[i] ?? "").split("\t");
+          repos.set(key(f), { top: top || f, common: common || null, script: script || null, branch: branch || null });
         });
       } catch { ask.forEach((f) => repos.set(key(f), { top: f, common: null, script: null })); }
       ask.forEach((f) => asking.delete(key(f)));
@@ -99,6 +111,15 @@ export default class DevServers extends View {
     if (!own.common) return { repo: null, list: keep(own) ? [{ top: own.top, space: shown, script: own.script }] : [], own };
     const seen = new Map();
     for (const n of near) { const f = fact(n); if (f?.common === own.common && !seen.has(f.top) && keep(f)) seen.set(f.top, { top: f.top, space: n.s, script: f.script }); }
+    // The primary checkout (normally on main) goes last, as its own row or as the space already in it.
+    if (own.common.endsWith("/.git")) {
+      const top = own.common.slice(0, -5);
+      this.learn(on, [top], cx);
+      const f = repos.get(`${on ?? ""}|${top}`);
+      const had = seen.get(top);
+      seen.delete(top);
+      if (f && (had || keep(f))) seen.set(top, { top, space: had?.space ?? null, script: f.script, main: f.branch || "main" });
+    }
     return { repo: base(own.common.replace(/\/\.git$/, "")), list: [...seen.values()], own };
   }
 
@@ -211,8 +232,11 @@ export default class DevServers extends View {
     const question = live && !url ? asking_user.get(srv.address) ?? null : null;
     const yn = Boolean(question && /\(y\/n\)/i.test(question));
     const err = this.errors.get(r.top) ?? (srv && !live ? `exited${srv.exit_code != null ? ` ${srv.exit_code}` : ""}` : null);
-    const state = question ? "asking" : this.starting.has(r.top) || (live && !url) ? "starting" : url ? "running" : err ? "exited" : "stopped";
-    const here = r.space.id === shownId;
+    const busy = this.busy.get(r.top);
+    const behind = !live && !busy ? this.behind.get(r.top) : undefined;
+    const state = question || behind ? "asking" : busy || this.starting.has(r.top) || (live && !url) ? "starting" : url ? "running" : err ? "exited" : "stopped";
+    const here = r.space?.id === shownId;
+    const name = r.main ?? r.space.name;
     const port = url?.match(/:(\d+)$/)?.[1] ?? "";
     const hint = (text, color) => div().flex_none().text_size(10.5).text_color(color).truncate().max_w(120).child(text);
     return h_flex().id(`dev-${i}`).h(30).pl(7).pr(3).gap(8).items_center().rounded(7)
@@ -221,11 +245,15 @@ export default class DevServers extends View {
       .child(this.status(t, state))
       .child(div().id(`dev-name-${i}`).flex_1().min_w(0).truncate()
         .text_color(here ? t.foreground : t.muted).when(here, (e) => e.font_medium())
-        .tooltip([r.space.name, r.top, srv ? `${srv.address} · ${state}` : null].filter(Boolean).join("\n"))
-        .when(!here, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => run("space.select", { id: r.space.id })))
-        .child(r.space.name))
-      .when(state === "starting", (e) => e.child(hint("starting", t.dim).loop("opacity", { from: 0.45, to: 1, period: 1400 })))
-      .when(state === "asking", (e) => e.child(h_flex().id(`dev-ask-${i}`).flex_none().gap(3).items_center().tooltip(question)
+        .tooltip([r.space?.name ?? "Primary checkout", r.top, srv ? `${srv.address} · ${state}` : null].filter(Boolean).join("\n"))
+        .when(Boolean(r.space) && !here, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => run("space.select", { id: r.space.id })))
+        .child(name))
+      .when(state === "starting", (e) => e.child(hint(busy ?? "starting", t.dim).loop("opacity", { from: 0.45, to: 1, period: 1400 })))
+      .when(Boolean(behind), (e) => e.child(h_flex().id(`dev-pull-${i}`).flex_none().gap(3).items_center()
+        .child(hint(`${behind} behind · pull?`, t.ansi3))
+        .child(this.chip(t, `dev-pull-y-${i}`, "y", t.ansi2, `Pull ${behind} commit${behind === 1 ? "" : "s"}, then start`, (cx) => this.pull(r.top, on, cx)))
+        .child(this.chip(t, `dev-pull-n-${i}`, "n", t.ansi1, "Start without pulling", (cx) => { this.behind.delete(r.top); this.start(r.top, on, cx); }))))
+      .when(Boolean(question), (e) => e.child(h_flex().id(`dev-ask-${i}`).flex_none().gap(3).items_center().tooltip(question)
         .child(hint(yn ? "asks" : "needs answer", t.ansi3))
         .when(yn, (e) => e
           .child(this.answerChip(t, `dev-yes-${i}`, "y", t.ansi2, question, srv.address))
@@ -237,16 +265,45 @@ export default class DevServers extends View {
         .on_click((_e, cx) => cx.open_url(url))
         .child(port).child(svg(ICON("open")).size(10).flex_none())))
       .child(h_flex().flex_none().gap(1).items_center()
-        .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => this.output(srv.address, r.space.name), 13)))
+        .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => this.output(srv.address, name), 13)))
         .child(live
           ? this.button(t, `dev-stop-${i}`, "stop", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx), 10, true)
-          : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Run "${r.script ?? "start"}" in ${base(r.top)}`, (cx) => this.start(r.top, on, cx), 11, true)));
+          : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Run "${r.script ?? "start"}" in ${base(r.top)}`,
+            (cx) => (busy || behind ? null : r.main ? this.check(r.top, on, cx) : this.start(r.top, on, cx)), 11, true)));
+  }
+
+  // ▶ on the primary checkout: fetch and count; start at once when up to date, else ask inline.
+  check(top, on, cx) {
+    this.busy.set(top, "fetching"); this.errors.delete(top); cx.notify();
+    cx.spawn(async (cx) => {
+      let n = 0;
+      try { n = parseInt((await exec("sh", ["-c", BEHIND], { cwd: top, on, timeout: 30000 })).stdout.trim(), 10) || 0; } catch {}
+      this.busy.delete(top);
+      if (n > 0) { this.behind.set(top, n); cx.notify(); } else this.start(top, on, cx);
+    });
+  }
+
+  pull(top, on, cx) {
+    this.behind.delete(top); this.busy.set(top, "pulling"); cx.notify();
+    cx.spawn(async (cx) => {
+      let fail = null;
+      try {
+        const r = await exec("bash", ["-c", PULL], { cwd: top, on, timeout: 300000 });
+        if (r.code !== 0) fail = (r.stdout + r.stderr).trim().split("\n").pop() || "pull failed";
+      } catch (e) { fail = String(e?.message ?? e); }
+      this.busy.delete(top);
+      if (fail) { this.errors.set(top, fail); cx.notify(); } else this.start(top, on, cx);
+    });
+  }
+
+  chip(t, id, text, color, tip, act) {
+    return div().id(id).flex_none().h(18).w(20).flex().items_center().justify_center().rounded(5).cursor_pointer()
+      .text_size(10.5).font_semibold().text_color(color).bg(alpha(color, 0.14)).hover((s) => s.bg(alpha(color, 0.28)))
+      .tooltip(tip).on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(text);
   }
 
   answerChip(t, id, text, color, question, addr) {
-    return div().id(id).flex_none().h(18).w(20).flex().items_center().justify_center().rounded(5).cursor_pointer()
-      .text_size(10.5).font_semibold().text_color(color).bg(alpha(color, 0.14)).hover((s) => s.bg(alpha(color, 0.28)))
-      .tooltip(`Answer ${text}: ${question}`).on_click((_e, cx) => { cx.stop_propagation(); this.answer(addr, text, cx); }).child(text);
+    return this.chip(t, id, text, color, `Answer ${text}: ${question}`, (cx) => this.answer(addr, text, cx));
   }
 
   render(cx) {
