@@ -7,7 +7,7 @@
 // unusual: branch, ahead/behind, and a ring on the mark while an agent works, waits or is done.
 // Click to switch, right-click for its menu, drag to reorder within its group.
 
-import { View, div, svg, PathBuilder } from "gpui-kit";
+import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
 
@@ -77,6 +77,10 @@ async function both(a, b) {
 // that draws space avatars): one strong color per hue, light and dark alike.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
+// The disc's gradient per stored color: `marks/<name>.svg`, two neighbouring hues, light at the
+// top left, drawn as an image in the mark's 20 px box (paint_path fills only a gradient's first stop).
+const GRADIENT = new Set(["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"]);
+
 // A leading emoji in a space name (same rule in spaces and picker).
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
 // selector, modifier or joiner can signal that we matched only part of a glyph.
@@ -112,7 +116,7 @@ const DOT = circlePath(PathBuilder.fill(), B.x, B.y, B.r).build();
 const layer = (path, color) => globalThis.window.paint_path(path, color).absolute().inset_0().size_full();
 function spaceMark(t, w, fill, tint) {
   return div().relative().size(MARK_BOX).flex_none()
-    .child(layer(DISC, fill))
+    .child(typeof fill === "object" ? image(fill.image).absolute().inset_0().size(MARK_BOX) : layer(DISC, fill))
     .when(BADGE.has(w.status), (el) => el
       .child(layer(HALO, t.background))
       .when(Boolean(tint), (h) => h.child(layer(HALO, tint)))
@@ -590,7 +594,7 @@ export default class Spaces extends View {
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const fill = color.startsWith("#") ? color : (GRADIENT.has(color) ? { image: `mods/my-spaces/marks/${color}.svg` } : MARK[color] ?? t[color]);
     const line = g ? this.gitLine(g, w.name, t) : null;
     return v_flex()
       .relative()

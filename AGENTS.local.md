@@ -40,6 +40,7 @@
   while blocked and done keep it steady (`tone` colours). Everything is a Bézier path in one 20 px box.
   Don't cut a notch out of the disc instead: a polyline notch looked jagged, and a Bézier-arc one wobbly.
   Don't use separate bordered divs either: they snap to pixels on their own and end up off-centre.
+- The disc of the six palette colors (`ansi1..6`) is an image, `mods/my-spaces/marks/<color>.svg`: each its own three-stop gradient in a different direction (some radial, some with a blob of a second hue), a circle at (9, 11) r 8 in the same 20 px box as the badge paths. `paint_path` with a `Background.linear_gradient` fills only the first stop, so gradients must be SVG images. Custom `#hex` colors stay solid paths.
 
 ## Agent notifications (Windows)
 
