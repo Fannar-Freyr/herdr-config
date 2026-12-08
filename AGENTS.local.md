@@ -214,7 +214,8 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 ## Tourist (mods/tourist)
 
 Guided code tours and PR reviews, from CodeyPacker/herdr-mods `tourist/` at `c171a78`.
-Opened from the command palette ("Tourist: guided code tour"); no key (upstream's
+Opened from the command palette ("Tourist: guided code tour", from its `mod.json` `palette`; my
+Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's own); no key (upstream's
 `ctrl-shift-g` clashes with git-panel). Local patches, marked `LOCAL`; re-apply them when updating:
 - Copilot CLI support (`agent.js` `askCopilot`, `constants.js` `COPILOT_TOOLS`/`COPILOT_FIX_TOOLS`,
   copilot first in `AGENTS`, `COPILOT_MODEL`: Claude Opus 5.5, medium effort). Detection falls back to `bash -lic "type -P"` because copilot lives under nvm.

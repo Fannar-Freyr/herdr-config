@@ -89,6 +89,28 @@ function parseAction(action, byName) {
 
 // Lower is better, -1 is no match. Every word has to match, as a substring
 // (best at a word start) or else as letters in order.
+// The `palette` entries of every mods/<name>/mod.json, as Herdr's own palette reads them.
+async function modPalettes() {
+  const dir = folder("mods");
+  const found = [];
+  let names;
+  try { names = new Set((await fs.readdir(dir)).filter((n) => !n.startsWith("."))); } catch { return found; }
+  for (const mod of [...names].sort()) {
+    try {
+      const list = JSON.parse(await fs.readFile(`${dir}/${mod}/mod.json`, "utf8")).palette;
+      if (!Array.isArray(list)) continue;
+      for (const p of list) {
+        if (!p || typeof p !== "object" || typeof p.title !== "string" || !p.title.trim() || typeof p.command !== "string") continue;
+        const args = p.args ?? {};
+        if (typeof args !== "object" || Array.isArray(args)) continue;
+        if (p.command === "mod.open" && !(names.has(args.name) && await fs.exists(`${dir}/${args.name}/main.js`))) continue;
+        found.push({ title: p.title, command: p.command, args, words: typeof p.words === "string" ? p.words : "", mod });
+      }
+    } catch {}
+  }
+  return found;
+}
+
 function score(text, query) {
   let total = 0;
   for (const word of query.split(/\s+/)) {
@@ -155,6 +177,13 @@ export default class Palette extends View {
     this.installed = new Set();
     this.favorites = favoriteThemes();
     this.overlay = p?.overlay ?? props()?.overlay;
+    cx.spawn(async (cx) => {
+      const mods = await modPalettes();
+      if (!mods.length || this.mode !== "commands") return;
+      this.entries = this.commandEntries(mods);
+      this.filter();
+      cx.notify();
+    });
     cx.timer.after(600, () => this.input.focus());
     cx.spawn(async (cx) => {
       this.library = await this.loadLibrary();
@@ -243,7 +272,7 @@ export default class Palette extends View {
     return input;
   }
 
-  commandEntries() {
+  commandEntries(mods = []) {
     const all = commands();
     const byName = new Map(all.map((c) => [c.name, c]));
     const mac = appWindow()?.platform === "macos";
@@ -263,7 +292,7 @@ export default class Palette extends View {
     const out = [];
     const add = (e) => {
       const id = e.id ?? idOf(e.command, e.args);
-      out.push({ ...e, id, key: bound.get(id), hay: `${e.title} ${e.about ?? ""} ${e.command ?? ""}`.toLowerCase() });
+      out.push({ ...e, id, key: bound.get(id), hay: `${e.title} ${e.about ?? ""} ${e.command ?? ""} ${e.words ?? ""}`.toLowerCase() });
     };
     add({ id: "themes", title: "Browse themes…", about: "Preview the installed and library themes and pick one", pick: (cx) => this.enterThemes(cx) });
     add({ id: "filetree-split", title: "Open file tree", about: "The filetree mod, in a new pane right of the focused one", pick: () => { this.dismiss(); run("pane.split", { direction: "right", mod: "filetree" }); } });
@@ -286,6 +315,15 @@ export default class Palette extends View {
       if (name === lay.default) continue;
       add({ id: `layout-default:${name}`, title: `Space layout: Make "${name}" the default`, about: "For New space and New worktree in the sidebar",
         pick: () => { askLayouts("default", { name }); this.dismiss(); } });
+    }
+    const seen = new Set(out.map((e) => e.id));
+    for (const m of mods) {
+      const known = byName.get(m.command);
+      if (!known && !m.command.startsWith(`${m.mod}.`)) continue;
+      const id = idOf(m.command, m.args);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      add({ title: m.title, about: `From the ${m.mod} mod`, command: m.command, args: m.args, words: `${m.words} ${m.mod}` });
     }
     for (const c of all) {
       if (SKIP.has(c.name) || (!mac && MAC_ONLY.has(c.name)) || c.args.some((a) => a.required)) continue;
