@@ -167,15 +167,18 @@ export default class DevServers extends View {
 
   // Running: a green dot with a ring that breathes out. Starting: a spinner. Asking: a pulsing
   // yellow dot. Exited with an error: red. Stopped: a hollow ring.
+  // Each layer is a 15 px SVG filling the same box, so they stay concentric at any zoom
+  // (flex-centering a smaller div lands on half pixels).
   status(t, state) {
-    const box = div().relative().size(14).flex_none().flex().items_center().justify_center();
-    if (state === "starting") return box.child(svg(ICON("spinner")).size(12).text_color(t.accent).spin(900));
+    const box = div().relative().size(15).flex_none();
+    const layer = (name, color) => svg(ICON(name)).absolute().inset_0().size(15).text_color(color);
+    if (state === "starting") return box.child(layer("spinner", t.accent).spin(900));
     if (state === "running") return box
-      .child(div().absolute().inset_0().rounded(7).bg(alpha(t.ansi2, 0.35)).loop("opacity", { from: 0, to: 1, period: 2200 }))
-      .child(div().size(7).rounded(4).bg(t.ansi2));
-    if (state === "asking") return box.child(div().size(7).rounded(4).bg(t.ansi3).loop("opacity", { from: 0.3, to: 1, period: 900 }));
-    if (state === "exited") return box.child(div().size(7).rounded(4).bg(t.ansi1));
-    return box.child(div().size(7).rounded(4).border(1.5).border_color(t.dim));
+      .child(layer("halo", t.ansi2).loop("opacity", { from: 0, to: 1, period: 2200 }))
+      .child(layer("dot", t.ansi2));
+    if (state === "asking") return box.child(layer("dot", t.ansi3).loop("opacity", { from: 0.3, to: 1, period: 900 }));
+    if (state === "exited") return box.child(layer("dot", t.ansi1));
+    return box.child(layer("ring", t.dim));
   }
 
   row(t, r, on, shownId, i, cx) {
