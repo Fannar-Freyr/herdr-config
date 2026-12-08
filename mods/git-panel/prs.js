@@ -29,6 +29,10 @@ const CHECKS = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail", PENDING: "runn
 const EVERY = 60000, RUNNING = 20000, FAILED = 180000;
 
 const reads = new Map();
+// A read whose task was cancelled (the copy that began it closed) never finishes; after STALE
+// it no longer counts as running, so another copy reads again.
+const STALE = 45000;
+const busy = (r) => Boolean(r?.loading && Date.now() - (r.started ?? 0) < STALE);
 
 // GitHub's titleHTML has the emoji of shortcodes such as :sparkles: (gitmoji) put in. It is
 // HTML: tags are dropped and entities read back. The plain title when there is none.
@@ -70,7 +74,7 @@ export function get(on) { return reads.get(on ?? "") ?? null; }
 export function due(on, now) {
   const r = get(on);
   if (!r) return true;
-  return !r.loading && (now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r)));
+  return !busy(r) && (now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r)));
 }
 
 // Local patch: shared "ci.prs" ({"owner/repo#1": {s, at}}) keeps this list and my-status's PR
@@ -98,8 +102,8 @@ function behind(r) {
 // task (`cx.spawn`), since a host call begun outside one doesn't go on.
 export function start(on) {
   const key = on ?? "", was = reads.get(key);
-  if (was?.loading) return null;
-  const r = { ...was, loading: true };
+  if (busy(was)) return null;
+  const r = { ...was, loading: true, started: Date.now() };
   reads.set(key, r);
   return r;
 }
