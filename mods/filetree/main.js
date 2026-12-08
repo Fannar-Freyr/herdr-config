@@ -1103,7 +1103,7 @@ export default class FileTree extends View {
 
     const q = this.query.trim();
     const note = this.error || (!this.root ? "No folder"
-      : this.view === "recent" ? (rows.length ? null : q ? "No matches" : "Files Claude reads and writes here show up in this list")
+      : this.view === "recent" ? (rows.length ? null : q ? "No matches" : "Files the agent reads and writes here show up in this list")
       : this.searching && !rows.length ? "Searching…" : this.hits ? (rows.length ? null : "No matches") : this.loading && !rows.length ? "Loading files…" : !rows.length ? "Empty folder" : null);
     return root
       .child(this.summary(t, controls))
