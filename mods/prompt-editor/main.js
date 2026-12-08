@@ -15,7 +15,7 @@ export default class PromptEditor extends View {
     this.sending = false;
     this.state = EditorState.new({
       language: "markdown", value: localStorage.getItem("draft") ?? "", soft_wrap: true,
-      line_numbers: false, folding: false, font_family: settings().font_family,
+      line_numbers: false, folding: false, font_family: settings().font_family, font_size: Number(settings().font_size) || 14,
       syntax: {
         keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
         heading: t.ansi5, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi4, strong: t.ansi3, emphasis: t.ansi6,
