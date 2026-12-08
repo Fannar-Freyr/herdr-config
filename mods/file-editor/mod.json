@@ -10,6 +10,12 @@
       "words": "markdown csv svg html render toggle"
     },
     {
+      "title": "Editor: Refresh Preview",
+      "command": "file-editor.refresh-preview",
+      "group": "Editor",
+      "words": "reload markdown image"
+    },
+    {
       "title": "Editor: Open HTML in Browser",
       "command": "file-editor.open-browser",
       "group": "Editor",
@@ -26,6 +32,36 @@
       "command": "file-editor.wrap",
       "group": "Editor",
       "words": "soft wrap lines"
+    },
+    {
+      "title": "Editor: Split Right",
+      "command": "file-editor.split-right",
+      "group": "Editor",
+      "words": "side by side move other two files"
+    },
+    {
+      "title": "Editor: Split Down",
+      "command": "file-editor.split-down",
+      "group": "Editor",
+      "words": "top bottom below move other two files"
+    },
+    {
+      "title": "Editor: Toggle Split Direction",
+      "command": "file-editor.rotate",
+      "group": "Editor",
+      "words": "rotate side by side top bottom left right"
+    },
+    {
+      "title": "Editor: Focus Other Side",
+      "command": "file-editor.other-side",
+      "group": "Editor",
+      "words": "split switch keyboard left right"
+    },
+    {
+      "title": "Editor: Preview to the Side",
+      "command": "file-editor.preview-aside",
+      "group": "Editor",
+      "words": "markdown render split live beside"
     },
     {
       "title": "Reveal Active File in Files",

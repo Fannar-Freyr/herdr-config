@@ -339,6 +339,28 @@ export function find(text, query, o) {
   return { matches };
 }
 
+// Both the blocks and the non-overlapping matches are in source order. Walk each once.
+export function previewHighlights(blocks, matches, active, limit, links) {
+  const byBlock = new Map();
+  const visible = matches.slice(0, limit);
+  if (active >= limit && matches[active]) visible.push(matches[active]);
+  let first = 0;
+  for (const match of visible) {
+    const start = links?.start(match.start) ?? match.start;
+    const end = links?.end(match.end) ?? match.end;
+    while (first < blocks.length && blocks[first].end <= start) first++;
+    for (let i = first; i < blocks.length && blocks[i].start < end; i++) {
+      const block = blocks[i];
+      if (block.type !== "text") continue;
+      if (!byBlock.has(block.start)) byBlock.set(block.start, []);
+      byBlock.get(block.start).push({
+        start: Math.max(start, block.start), end: Math.min(end, block.end), active: match === matches[active],
+      });
+    }
+  }
+  return byBlock;
+}
+
 // What takes the place of the match `found` (its text): `$1` and `$&` count in a regular expression only.
 export function replacement(found, query, o, to) {
   if (!o.regex) return to;
