@@ -36,7 +36,7 @@ export default class ReviewNotes {
     if (!pending.length) return;
     for (const n of pending) this.inflight.add(n.id);
     cx.spawn(async (cx) => {
-      await null;
+      await cx.sleep(0);
       await this.verify(pending);
       for (const n of pending) this.inflight.delete(n.id);
       cx.notify();
