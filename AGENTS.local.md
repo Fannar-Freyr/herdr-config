@@ -210,3 +210,15 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - `keys.json` `terminal`: `ctrl-g` -> `my-status.prompt` (my-status is always shown, so it receives it). `my-status/prompt.js` opens `mods/prompt-editor` to the right of the focused Copilot agent's pane (half its width, pane named "Prompt"), or focuses the one already open in that tab. On any other terminal it forwards Ctrl+G with `terminal.send_key`. Agent apps that get it: `APPS` in prompt.js.
 - prompt-editor: Markdown editor with soft wrap and list continuation (`lists.js`, a copy of file-editor/edit.js `continued`, run on the editor's `submit` without Ctrl/Shift), draft kept per terminal in localStorage. Ctrl+Enter sends (`hc send <t> <text>`: pastes, so newlines stay in one prompt, then presses Enter) and closes. The editor eats Ctrl+Enter before keys.json, so it's caught as the editor's `submit` event with `secondary` (and the line break it inserted is removed). `mod:prompt-editor` `escape` closes and keeps the draft. `herdr-app ls` doesn't list mod panes.
 - prompt-editor text matches the terminal: `settings()` font_family/font_size, weight 500, and colour `theme().terminal_foreground` (`theme().foreground` is the UI's near-white, not the terminal's). A reopened draft puts the cursor at the end; Ctrl+G with the editor open focuses the pane then runs `prompt-editor.focus`. The Editor has no cursor shape/blink option.
+
+## Tourist (mods/tourist)
+
+Guided code tours and PR reviews, from CodeyPacker/herdr-mods `tourist/` at `c171a78`.
+Opened from the command palette ("Tourist: guided code tour"); no key (upstream's
+`ctrl-shift-g` clashes with git-panel). Local patches, marked `LOCAL`; re-apply them when updating:
+- Copilot CLI support (`agent.js` `askCopilot`, `constants.js` `COPILOT_TOOLS`/`COPILOT_FIX_TOOLS`,
+  copilot first in `AGENTS`). Detection falls back to `bash -lic "type -P"` because copilot lives under nvm.
+- WSL mode (`wsl.js`): `exec` runs in the distro, so Windows paths go through `guest()`,
+  worktrees live in `~/.local/share/tourist/worktrees`, URLs open with `explorer.exe`.
+- GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
+  A PR tour leaves a `refs/tourist/pr-<n>` ref.
