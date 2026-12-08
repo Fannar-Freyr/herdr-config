@@ -2,12 +2,13 @@
 // (the shown one first). ▶ starts the worktree's package.json script (start, else dev) in a
 // hidden core terminal labelled `devserver=<worktree>`; ■ ends it; the port opens in the browser;
 // ⧉ peeks at its output. Nothing polls: the URL is read from the server's own output once.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { spaces, terminals, exec, hc, theme, run, checking } from "herdr";
 
 const LABEL = "devserver";
-const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const ICON = (name) => `mods/ports/${name}.svg`;
+const alpha = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
 const START = `if grep -q '"start"[[:space:]]*:' package.json 2>/dev/null; then exec bun run start; else exec bun run dev; fi`;
 // Watches a starting server's output in one process: prints it once it has a URL, a new question,
 // or the question it was given ($2) is gone (answered). About a minute per call.
@@ -136,10 +137,25 @@ export default class DevServers extends View {
     });
   }
 
-  button(t, id, glyph, color, tip, act) {
-    return div().id(id).flex_none().w(20).h(20).flex().items_center().justify_center().rounded(4).cursor_pointer()
-      .text_color(color).hover((s) => s.bg(t.raised)).tooltip(tip)
-      .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(glyph);
+  // A square icon button: dim at rest (or its color when `lit`), its own color on hover.
+  button(t, id, icon, color, tip, act, size = 12, lit = false) {
+    return div().id(id).flex_none().size(22).flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(lit ? color : t.dim).hover((s) => s.bg(alpha(color, 0.16)).text_color(color)).tooltip(tip)
+      .on_click((_e, cx) => { cx.stop_propagation(); act(cx); })
+      .child(svg(ICON(icon)).size(size).flex_none());
+  }
+
+  // Running: a green dot with a ring that breathes out. Starting: a spinner. Asking: a pulsing
+  // yellow dot. Exited with an error: red. Stopped: a hollow ring.
+  status(t, state) {
+    const box = div().relative().size(14).flex_none().flex().items_center().justify_center();
+    if (state === "starting") return box.child(svg(ICON("spinner")).size(12).text_color(t.accent).spin(900));
+    if (state === "running") return box
+      .child(div().absolute().inset_0().rounded(7).bg(alpha(t.ansi2, 0.35)).loop("opacity", { from: 0, to: 1, period: 2200 }))
+      .child(div().size(7).rounded(4).bg(t.ansi2));
+    if (state === "asking") return box.child(div().size(7).rounded(4).bg(t.ansi3).loop("opacity", { from: 0.3, to: 1, period: 900 }));
+    if (state === "exited") return box.child(div().size(7).rounded(4).bg(t.ansi1));
+    return box.child(div().size(7).rounded(4).border(1.5).border_color(t.dim));
   }
 
   row(t, r, on, shownId, i, cx) {
@@ -149,28 +165,43 @@ export default class DevServers extends View {
     if (live && !url) this.seek(srv.address, on, cx);
     const question = live && !url ? asking_user.get(srv.address) ?? null : null;
     const yn = Boolean(question && /\(y\/n\)/i.test(question));
-    const busy = !question && (this.starting.has(r.top) || (live && !url));
-    const err = this.errors.get(r.top) ?? (srv && !live ? `exited${srv.exit_code != null ? ` (${srv.exit_code})` : ""}` : null);
+    const err = this.errors.get(r.top) ?? (srv && !live ? `exited${srv.exit_code != null ? ` ${srv.exit_code}` : ""}` : null);
+    const state = question ? "asking" : this.starting.has(r.top) || (live && !url) ? "starting" : url ? "running" : err ? "exited" : "stopped";
     const here = r.space.id === shownId;
-    return h_flex().id(`dev-${i}`).h(26).px(4).gap(4).items_center().rounded(5).hover((s) => s.bg(t.hover))
-      .child(live
-        ? this.button(t, `dev-stop-${i}`, "■", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx))
-        : this.button(t, `dev-start-${i}`, "▶", t.ansi2, `Start the dev server in ${base(r.top)}`, (cx) => this.start(r.top, on, cx)))
-      .child(div().id(`dev-name-${i}`).flex_1().min_w(0).truncate().text_color(here ? t.foreground : t.muted)
-        .tooltip([r.space.name, r.top].join("\n"))
-        .when(!here, (e) => e.cursor_pointer().on_click(() => run("space.select", { id: r.space.id })))
+    const port = url?.match(/:(\d+)$/)?.[1] ?? "";
+    const hint = (text, color) => div().flex_none().text_size(10.5).text_color(color).truncate().max_w(120).child(text);
+    return h_flex().id(`dev-${i}`).h(30).pl(7).pr(3).gap(8).items_center().rounded(7)
+      .when(here, (e) => e.bg(alpha(t.foreground, 0.04)))
+      .hover((s) => s.bg(t.hover))
+      .child(this.status(t, state))
+      .child(div().id(`dev-name-${i}`).flex_1().min_w(0).truncate()
+        .text_color(here ? t.foreground : t.muted).when(here, (e) => e.font_medium())
+        .tooltip([r.space.name, r.top, srv ? `${srv.address} · ${state}` : null].filter(Boolean).join("\n"))
+        .when(!here, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => run("space.select", { id: r.space.id })))
         .child(r.space.name))
-      .when(busy, (e) => e.child(div().flex_none().text_color(t.dim).frames(SPIN, 90)))
-      .when(Boolean(question), (e) => e.child(h_flex().id(`dev-ask-${i}`).flex_none().gap(2).items_center().tooltip(question)
-        .child(div().text_size(10.5).text_color(t.ansi3).px(2).child(yn ? "asks" : "needs answer"))
+      .when(state === "starting", (e) => e.child(hint("starting", t.dim).loop("opacity", { from: 0.45, to: 1, period: 1400 })))
+      .when(state === "asking", (e) => e.child(h_flex().id(`dev-ask-${i}`).flex_none().gap(3).items_center().tooltip(question)
+        .child(hint(yn ? "asks" : "needs answer", t.ansi3))
         .when(yn, (e) => e
-          .child(this.button(t, `dev-yes-${i}`, "y", t.ansi2, `Answer y: ${question}`, (cx) => this.answer(srv.address, "y", cx)))
-          .child(this.button(t, `dev-no-${i}`, "n", t.ansi1, `Answer n: ${question}`, (cx) => this.answer(srv.address, "n", cx))))))
-      .when(Boolean(url), (e) => e.child(div().id(`dev-url-${i}`).flex_none().px(4).rounded(4).cursor_pointer()
-        .text_color(t.accent).font_semibold().hover((s) => s.bg(t.raised)).tooltip(`Open ${url}`)
-        .on_click((_e, cx) => cx.open_url(url)).child(`:${url.match(/:(\d+)$/)?.[1] ?? "?"} ↗`)))
-      .when(Boolean(err) && !busy, (e) => e.child(div().flex_none().text_size(10.5).text_color(t.ansi1).truncate().max_w(110).child(err)))
-      .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "⧉", t.dim, "Show its output", () => run("terminal.peek", { terminal: srv.address }))));
+          .child(this.answerChip(t, `dev-yes-${i}`, "y", t.ansi2, question, srv.address))
+          .child(this.answerChip(t, `dev-no-${i}`, "n", t.ansi1, question, srv.address)))))
+      .when(state === "exited", (e) => e.child(hint(err, t.ansi1)))
+      .when(state === "running", (e) => e.child(h_flex().id(`dev-url-${i}`).flex_none().h(20).pl(7).pr(5).gap(3).items_center().rounded(10)
+        .cursor_pointer().bg(alpha(t.ansi2, 0.14)).text_color(t.ansi2).text_size(11).font_semibold()
+        .hover((s) => s.bg(alpha(t.ansi2, 0.26))).tooltip(`Open ${url}`)
+        .on_click((_e, cx) => cx.open_url(url))
+        .child(`:${port}`).child(svg(ICON("open")).size(10).flex_none())))
+      .child(h_flex().flex_none().gap(1).items_center()
+        .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => run("terminal.peek", { terminal: srv.address }), 13)))
+        .child(live
+          ? this.button(t, `dev-stop-${i}`, "stop", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx), 10, true)
+          : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Start the dev server in ${base(r.top)}`, (cx) => this.start(r.top, on, cx), 11, true)));
+  }
+
+  answerChip(t, id, text, color, question, addr) {
+    return div().id(id).flex_none().h(18).w(20).flex().items_center().justify_center().rounded(5).cursor_pointer()
+      .text_size(10.5).font_semibold().text_color(color).bg(alpha(color, 0.14)).hover((s) => s.bg(alpha(color, 0.28)))
+      .tooltip(`Answer ${text}: ${question}`).on_click((_e, cx) => { cx.stop_propagation(); this.answer(addr, text, cx); }).child(text);
   }
 
   render(cx) {
@@ -178,13 +209,16 @@ export default class DevServers extends View {
     const shown = this.shown();
     const on = shown?.machine ?? null;
     const { repo, list } = this.rows(cx);
-    const say = (text) => div().px(10).py(6).text_size(11.5).text_color(t.dim).child(text);
+    const say = (text) => div().px(10).py(8).text_size(11.5).text_color(t.dim).child(text);
+    const running = (list ?? []).filter((r) => this.server(r.top, on)?.state === "live").length;
     const body = !shown ? [say("No space shown")]
       : list === null ? [say("Reading the repository…")]
       : !list.length ? [say("No folder here")]
-      : [div().px(8).h(20).flex().items_center().text_size(10.5).text_color(t.dim).child(repo ?? base(shown.folder)),
+      : [h_flex().flex_none().h(22).px(8).gap(6).items_center().text_size(10.5)
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.dim).child((repo ?? base(shown.folder)).toUpperCase()))
+          .when(running > 0, (e) => e.child(div().flex_none().text_color(t.ansi2).child(`${running} running`))),
          ...list.map((r, i) => this.row(t, r, on, shown.id, i, cx))];
     return v_flex().id("ports").size_full().bg(t.background).text_size(12)
-      .child(v_flex().id("ports-list").flex_1().min_h(0).overflow_y_scroll().px(4).py(6).gap(1).children(body));
+      .child(v_flex().id("ports-list").flex_1().min_h(0).overflow_y_scroll().px(5).py(6).gap(2).children(body));
   }
 }

@@ -6,7 +6,20 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout } from "herdr";
+import { panes, props, run, theme, home, layout, appHome } from "herdr";
+import * as fs from "fs/promises";
+
+// A mod pane's title from its mod.json "title" (else its folder name, as Herdr gives it).
+const titles = new Map();
+function modTitle(mod, cx) {
+  if (!titles.has(mod)) {
+    titles.set(mod, null);
+    cx.spawn(async (cx) => {
+      try { titles.set(mod, JSON.parse(await fs.readFile(`${appHome()}/mods/${mod}/mod.json`, "utf8")).title ?? null); cx.notify(); } catch {}
+    });
+  }
+  return titles.get(mod);
+}
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -60,7 +73,7 @@ export default class Pane extends View {
     const t = theme();
     const p = this.me();
     if (!p) return div();
-    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
+    const name = p.name || (p.mod && modTitle(p.mod, cx)) || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
