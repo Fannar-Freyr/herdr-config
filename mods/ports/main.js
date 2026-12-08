@@ -1,159 +1,190 @@
-// Dev servers of the shown space's repository: every listening TCP port whose process runs in
-// one of its worktrees, grouped by the space working there (the shown one first). A click
-// opens it in the browser, × ends the process. Reads the space's machine every 3 s (probe.js).
+// Dev servers for the shown space's repository: one row per space working in a worktree of it
+// (the shown one first). ▶ starts the worktree's package.json script (start, else dev) in a
+// hidden core terminal labelled `devserver=<worktree>`; ■ ends it; the port opens in the browser;
+// ⧉ peeks at its output. Nothing polls: the URL is read from the server's own output once.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, panes, exec, theme, run, window, checking } from "herdr";
-import { PROBE } from "./probe.js";
+import { spaces, terminals, exec, hc, theme, run, checking } from "herdr";
 
-const EVERY = 3000;
-// One probe for every copy (each dev tab has its own pane, alive while hidden): a copy asking
-// for the same machine and folders within EVERY gets the last answer, or waits on the one running.
-const probes = new Map();
-function probe(on, all) {
-  const key = JSON.stringify([on ?? null, all]), last = probes.get(key);
-  if (last && (last.running || Date.now() - last.at < EVERY - 250)) return last.promise;
-  const entry = { at: Date.now(), running: true };
-  entry.promise = exec("python3", ["-c", PROBE, ...all], { on, timeout: 10000 }).finally(() => { entry.running = false; entry.at = Date.now(); });
-  probes.clear(); probes.set(key, entry);
-  return entry.promise;
-}
-const RUNNERS = new Set(["node", "bun", "deno", "python", "python3", "ruby", "php", "java", "dotnet"]);
-const WRAPPERS = new Set(["npm", "npx", "pnpm", "yarn", "bunx", "exec"]);
+const LABEL = "devserver";
+const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const START = `if grep -q '"start"[[:space:]]*:' package.json 2>/dev/null; then exec bun run start; else exec bun run dev; fi`;
+// Watches a starting server's output in one process: prints it once it has a URL, a new question,
+// or the question it was given ($2) is gone (answered). About a minute per call.
+const WATCH = `PATH="$HOME/.local/bin:$PATH"; a=$1; prev=$2
+for i in $(seq 1 200); do
+  out=$(hc read "$a" --lines 400 2>/dev/null) || exit 0
+  if printf '%s' "$out" | grep -qE 'Local:[[:space:]]+https?://|https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1?\\]):[0-9]+'; then printf '%s' "$out"; exit 0; fi
+  last=$(printf '%s\\n' "$out" | sed 's/[[:space:]]*$//' | grep -v '^$' | tail -n 1)
+  if [ "$last" != "$prev" ] && { [ -n "$prev" ] || printf '%s' "$last" | grep -qiE '(\\(y/n\\)|\\?)[[:space:]]*:?$'; }; then printf '%s' "$out"; exit 0; fi
+  sleep 0.3
+done`;
+const REPO = `for d; do printf '%s\\n' "$(git -C "$d" rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null | tr '\\n' '\\t')"; done`;
 
 const base = (p) => (p ?? "").replace(/\/+$/, "").split("/").pop();
+const mine = (addr, on) => (on ? addr.startsWith(`${on}/`) : !addr.includes("/"));
 
-// What runs there: vite, next, storybook…, not node.
-function label(argv) {
-  let i = 0;
-  if (RUNNERS.has(base(argv[0]))) i = 1;
-  while (argv[i] && (WRAPPERS.has(base(argv[i])) || argv[i].startsWith("-"))) i++;
-  const name = base(argv[i] ?? argv[0]).replace(/\.(c|m)?js$/, "");
-  return name === "MainThread" || !name ? base(argv[0]) : name;
+// Shared by every copy: folder facts ({top, common} or null), lookups running, URL searches running.
+const repos = new Map();
+const asking = new Set();
+const seeking = new Set();
+// addr → the question its start script stopped on (acquire's swagger y/n), shared by copies.
+const asking_user = new Map();
+const lastLine = (text) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trim().split("\n").pop()?.trim() ?? "";
+const asks = (line) => /(\(y\/n\)|\?)\s*:?$/i.test(line);
+
+function pick(text) {
+  const clean = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  const m = clean.match(/Local:\s+(https?:\/\/[^\s/]+)/) ?? clean.match(/(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+)/);
+  return m ? m[1].replace("0.0.0.0", "localhost") : null;
 }
 
-function ago(s) {
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
+export default class DevServers extends View {
+  init() { this.starting = new Set(); this.errors = new Map(); }
 
-const host = (addr) => (/^(0\.0\.0\.0|\[::\]|\*|127\.|\[::1\]|::1|localhost)/.test(addr) || !addr ? "localhost" : addr.replace(/^\[|\]$/g, ""));
+  shown() { return spaces().find((s) => s.active) ?? null; }
 
-export default class Ports extends View {
-  init(_props, cx) {
-    this.data = null; this.busy = false; this.hover = null; this.at = 0;
-    if (checking()) return;
-    cx.timer.every(EVERY, (cx) => { if (window()?.visible !== false) this.read(cx); });
-    this.read(cx);
-  }
-
-  space() { return spaces().find((s) => s.active) ?? null; }
-
-  // Each space on the shown space's machine with its terminals' folders.
-  folders() {
-    const shown = this.space();
-    const on = shown?.machine ?? null;
-    const byTab = new Map();
-    for (const s of spaces()) for (const t of s.tabs) byTab.set(t.id, s.id);
-    const out = new Map();
-    for (const s of spaces()) if ((s.machine ?? null) === on) out.set(s.id, new Set(s.folder ? [s.folder] : []));
-    for (const p of panes()) {
-      const id = byTab.get(p.tab);
-      if (p.terminal && p.cwd && out.has(id)) out.get(id).add(p.cwd);
-    }
-    return { on, spaces: out };
-  }
-
-  read(cx) {
-    if (this.busy) return;
-    const { on, spaces: map } = this.folders();
-    const all = [...new Set([...map.values()].flatMap((s) => [...s]))];
-    this.busy = true;
+  // Asks git once per new folder; render reads the answers from `repos`.
+  learn(on, folders, cx) {
+    const key = (f) => `${on ?? ""}|${f}`;
+    const todo = folders.filter((f) => !repos.has(key(f)) && !asking.has(key(f)));
+    for (const f of todo.filter((f) => f.startsWith("/mnt/"))) repos.set(key(f), null);
+    const ask = todo.filter((f) => !f.startsWith("/mnt/"));
+    if (!ask.length || checking()) return;
+    ask.forEach((f) => asking.add(key(f)));
     cx.spawn(async (cx) => {
       try {
-        const r = await probe(on, all);
-        if (r.code === 0) {
-          const d = JSON.parse(r.stdout);
-          const text = JSON.stringify(d);
-          if (text !== this.text) { this.text = text; this.data = { ...d, on }; this.error = null; cx.notify(); }
-        } else if (!this.data) { this.error = r.stderr.trim().split("\n").pop() || "probe failed"; cx.notify(); }
-      } catch (e) { if (!this.data) { this.error = String(e?.message ?? e); cx.notify(); } }
-      this.busy = false;
+        const r = await exec("sh", ["-c", REPO, "sh", ...ask], { on, timeout: 15000 });
+        const lines = r.stdout.split("\n");
+        ask.forEach((f, i) => { const [top, common] = (lines[i] ?? "").split("\t"); repos.set(key(f), top && common ? { top, common } : null); });
+      } catch { ask.forEach((f) => repos.set(key(f), null)); }
+      ask.forEach((f) => asking.delete(key(f)));
+      cx.notify();
     });
   }
 
-  // The listeners in the shown space's repository, grouped: [{space | null, top, items}].
-  groups() {
-    const d = this.data, shown = this.space();
-    if (!d || !shown) return { repo: null, list: [] };
-    const { spaces: map } = this.folders();
-    const facts = (f) => d.folders[f] ?? { top: null, common: null };
-    const commons = [...(map.get(shown.id) ?? [])].map((f) => facts(f).common).filter(Boolean);
-    const common = commons[0] ?? null;
-    // A worktree's space: the shown one if it works there, else the first in sidebar order.
-    const owner = new Map();
-    for (const s of [shown, ...spaces().filter((s) => s.id !== shown.id)]) {
-      for (const f of map.get(s.id) ?? []) { const top = facts(f).top; if (top && !owner.has(top)) owner.set(top, s); }
-    }
-    const groups = new Map();
-    for (const l of d.listeners) {
-      if (common ? l.common !== common : !owner.has(l.top)) continue;
-      const key = l.top ?? l.cwd;
-      if (!groups.has(key)) groups.set(key, { space: owner.get(l.top) ?? null, top: key, items: [] });
-      groups.get(key).items.push(l);
-    }
-    const order = spaces().map((s) => s.id);
-    const rank = (g) => (g.space?.id === shown.id ? -1 : g.space ? order.indexOf(g.space.id) : 1e6);
-    const list = [...groups.values()].sort((a, b) => rank(a) - rank(b) || a.top.localeCompare(b.top));
-    for (const g of list) g.items.sort((a, b) => a.port - b.port);
-    return { repo: common ? base(common.replace(/\/\.git$/, "")) : null, list };
+  // [{top, space}] for the shown space's repository, shown space first, one row per worktree.
+  rows(cx) {
+    const shown = this.shown();
+    if (!shown) return { repo: null, list: [] };
+    const on = shown.machine ?? null;
+    const near = [shown, ...spaces().filter((s) => s.id !== shown.id && (s.machine ?? null) === on)].filter((s) => s.folder);
+    this.learn(on, [...new Set(near.map((s) => s.folder))], cx);
+    const fact = (s) => repos.get(`${on ?? ""}|${s.folder}`);
+    const own = fact(shown);
+    if (own === undefined) return { repo: null, list: null };
+    if (!own) return { repo: null, list: shown.folder ? [{ top: shown.folder, space: shown }] : [] };
+    const seen = new Map();
+    for (const s of near) { const f = fact(s); if (f?.common === own.common && !seen.has(f.top)) seen.set(f.top, { top: f.top, space: s }); }
+    return { repo: base(own.common.replace(/\/\.git$/, "")), list: [...seen.values()] };
   }
 
-  kill(l, cx) {
-    const on = this.data?.on ?? null;
+  server(top, on) {
+    const all = terminals().filter((t) => t.labels?.[LABEL] === top && mine(t.address, on));
+    return all.find((t) => t.state === "live") ?? all[all.length - 1] ?? null;
+  }
+
+  start(top, on, cx) {
+    this.starting.add(top); this.errors.delete(top); cx.notify();
     cx.spawn(async (cx) => {
-      try { await exec("kill", [String(l.pid)], { on, timeout: 5000 }); } catch {}
-      this.text = null; this.busy = false; this.read(cx);
+      for (const t of terminals()) if (t.labels?.[LABEL] === top && mine(t.address, on) && t.state !== "live") await hc(["rm", t.address]).catch(() => {});
+      try {
+        const r = await hc(["run", "--bg", "--no-parent", "--outlive-parent", "--json", ...(on ? ["--on", on] : []),
+          "--cwd", top, "--label", `${LABEL}=${top}`, "--", "bash", "-ic", START]);
+        const addr = r.code === 0 ? JSON.parse(r.stdout).address : null;
+        if (!addr) this.errors.set(top, (r.stderr || r.stdout).trim().split("\n").pop() || "could not start");
+        else this.seek(addr, on, cx);
+      } catch (e) { this.errors.set(top, String(e?.message ?? e)); }
+      this.starting.delete(top); cx.notify();
     });
   }
 
-  row(t, l) {
-    const id = `${l.pid}-${l.port}`, hot = this.hover === id;
-    const url = `http://${host(l.addr)}:${l.port}`;
-    return h_flex().id(`port-${id}`).h(24).px(8).gap(7).items_center().rounded(5).cursor_pointer()
-      .hover((s) => s.bg(t.hover))
-      .on_hover((on, cx) => { this.hover = on ? id : this.hover === id ? null : this.hover; cx.notify(); })
-      .tooltip([url, l.top ? `Worktree: ${base(l.top)}` : null, l.top ? `Branch: ${l.branch ?? "detached"}` : null,
-        l.argv.join(" "), l.cwd].filter(Boolean).join("\n"))
-      .on_click((_e, cx) => cx.open_url(url))
-      .child(div().flex_none().size(6).rounded(3).bg(t.ansi2))
-      .child(div().flex_none().text_color(t.accent).font_semibold().child(`:${l.port}`))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(label(l.argv)))
-      .child(hot
-        ? div().id(`port-kill-${id}`).flex_none().w(16).h(16).flex().items_center().justify_center().rounded(4).text_color(t.dim)
-          .hover((s) => s.bg(t.raised).text_color(t.ansi1)).tooltip(`End ${label(l.argv)} (pid ${l.pid})`)
-          .on_click((_e, cx) => { cx.stop_propagation(); this.kill(l, cx); }).child("×")
-        : div().flex_none().text_size(10.5).text_color(t.dim).child(ago(l.age)));
+  // Watches the server's output for its URL (then labels it) or a question (shown with y/n).
+  seek(addr, on, cx) {
+    if (seeking.has(addr) || checking()) return;
+    seeking.add(addr);
+    const local = on ? addr.slice(on.length + 1) : addr;
+    cx.spawn(async (cx) => {
+      try {
+        let prev = "";
+        for (let i = 0; i < 10; i++) {
+          const r = await exec("bash", ["-c", WATCH, "watch", local, prev], { on, timeout: 90000 });
+          const url = pick(r.stdout);
+          if (url) { await hc(["label", addr, `${LABEL}.url=${url}`]); break; }
+          const line = lastLine(r.stdout);
+          const q = r.stdout && asks(line) ? line : null;
+          if (q !== (asking_user.get(addr) ?? null)) { q ? asking_user.set(addr, q) : asking_user.delete(addr); cx.notify(); }
+          prev = q ?? "";
+          if (terminals().find((t) => t.address === addr)?.state !== "live") break;
+        }
+      } catch {}
+      seeking.delete(addr); asking_user.delete(addr);
+      cx.notify();
+    });
   }
 
-  render() {
+  answer(addr, text, cx) {
+    asking_user.delete(addr); cx.notify();
+    cx.spawn(async () => { await hc(["send", addr, text]).catch(() => {}); });
+  }
+
+  stop(addr, cx) {
+    cx.spawn(async (cx) => {
+      await hc(["kill", addr]).catch(() => {});
+      await hc(["rm", addr]).catch(() => {});
+      cx.notify();
+    });
+  }
+
+  button(t, id, glyph, color, tip, act) {
+    return div().id(id).flex_none().w(20).h(20).flex().items_center().justify_center().rounded(4).cursor_pointer()
+      .text_color(color).hover((s) => s.bg(t.raised)).tooltip(tip)
+      .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(glyph);
+  }
+
+  row(t, r, on, shownId, i, cx) {
+    const srv = this.server(r.top, on);
+    const live = srv?.state === "live";
+    const url = live ? srv.labels?.[`${LABEL}.url`] : null;
+    if (live && !url) this.seek(srv.address, on, cx);
+    const question = live && !url ? asking_user.get(srv.address) ?? null : null;
+    const yn = Boolean(question && /\(y\/n\)/i.test(question));
+    const busy = !question && (this.starting.has(r.top) || (live && !url));
+    const err = this.errors.get(r.top) ?? (srv && !live ? `exited${srv.exit_code != null ? ` (${srv.exit_code})` : ""}` : null);
+    const here = r.space.id === shownId;
+    return h_flex().id(`dev-${i}`).h(26).px(4).gap(4).items_center().rounded(5).hover((s) => s.bg(t.hover))
+      .child(live
+        ? this.button(t, `dev-stop-${i}`, "■", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx))
+        : this.button(t, `dev-start-${i}`, "▶", t.ansi2, `Start the dev server in ${base(r.top)}`, (cx) => this.start(r.top, on, cx)))
+      .child(div().id(`dev-name-${i}`).flex_1().min_w(0).truncate().text_color(here ? t.foreground : t.muted)
+        .tooltip([r.space.name, r.top].join("\n"))
+        .when(!here, (e) => e.cursor_pointer().on_click(() => run("space.select", { id: r.space.id })))
+        .child(r.space.name))
+      .when(busy, (e) => e.child(div().flex_none().text_color(t.dim).frames(SPIN, 90)))
+      .when(Boolean(question), (e) => e.child(h_flex().id(`dev-ask-${i}`).flex_none().gap(2).items_center().tooltip(question)
+        .child(div().text_size(10.5).text_color(t.ansi3).px(2).child(yn ? "asks" : "needs answer"))
+        .when(yn, (e) => e
+          .child(this.button(t, `dev-yes-${i}`, "y", t.ansi2, `Answer y: ${question}`, (cx) => this.answer(srv.address, "y", cx)))
+          .child(this.button(t, `dev-no-${i}`, "n", t.ansi1, `Answer n: ${question}`, (cx) => this.answer(srv.address, "n", cx))))))
+      .when(Boolean(url), (e) => e.child(div().id(`dev-url-${i}`).flex_none().px(4).rounded(4).cursor_pointer()
+        .text_color(t.accent).font_semibold().hover((s) => s.bg(t.raised)).tooltip(`Open ${url}`)
+        .on_click((_e, cx) => cx.open_url(url)).child(`:${url.match(/:(\d+)$/)?.[1] ?? "?"} ↗`)))
+      .when(Boolean(err) && !busy, (e) => e.child(div().flex_none().text_size(10.5).text_color(t.ansi1).truncate().max_w(110).child(err)))
+      .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "⧉", t.dim, "Show its output", () => run("terminal.peek", { terminal: srv.address }))));
+  }
+
+  render(cx) {
     const t = theme();
-    const { repo, list } = this.groups();
-    const shown = this.space();
+    const shown = this.shown();
+    const on = shown?.machine ?? null;
+    const { repo, list } = this.rows(cx);
     const say = (text) => div().px(10).py(6).text_size(11.5).text_color(t.dim).child(text);
-    const body = this.error && !this.data ? [say(`Could not read ports: ${this.error}`)]
-      : !this.data ? [say("Looking for servers…")]
-      : !list.length ? [say(repo ? `No dev servers in ${repo}` : "No dev servers here")]
-      : list.map((g, i) => v_flex().flex_none().gap(1)
-          .child(h_flex().id(`port-group-${i}`).h(20).px(8).gap(5).items_center().text_size(10.5).rounded(4)
-            .text_color(g.space?.id === shown?.id ? t.foreground : t.dim)
-            .when(Boolean(g.space && g.space.id !== shown?.id), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(`Go to ${g.space.name}`).on_click(() => run("space.select", { id: g.space.id })))
-            .child(div().truncate().child(g.space?.name ?? base(g.top))))
-          .children(g.items.map((l) => this.row(t, l))));
+    const body = !shown ? [say("No space shown")]
+      : list === null ? [say("Reading the repository…")]
+      : !list.length ? [say("No folder here")]
+      : [div().px(8).h(20).flex().items_center().text_size(10.5).text_color(t.dim).child(repo ?? base(shown.folder)),
+         ...list.map((r, i) => this.row(t, r, on, shown.id, i, cx))];
     return v_flex().id("ports").size_full().bg(t.background).text_size(12)
-      .child(v_flex().id("ports-list").flex_1().min_h(0).overflow_y_scroll().px(4).py(6).gap(6).children(body));
+      .child(v_flex().id("ports-list").flex_1().min_h(0).overflow_y_scroll().px(4).py(6).gap(1).children(body));
   }
 }

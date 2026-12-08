@@ -203,12 +203,13 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
   cog button between search and the sidebar toggle in the `brand` block, with the accent dot when an
   app update is ready. On the rail, the cog and search are hidden; open Settings from the palette.
 
-## Port watcher (mods/ports)
+## Dev servers (mods/ports)
 
-- Pane mod listing listening dev servers (`ss -ltnpH` via `python3 -c PROBE`, `probe.js`) whose process cwd is in a worktree of the shown space's repo (matched by git common dir), grouped by space, shown space first. Polls every 3 s while the window is visible, on the space's machine.
-- Row tooltip: URL, worktree folder name, branch, command, cwd. Click a row opens `http://localhost:<port>`; hover shows × to kill the pid; clicking another space's group header selects that space. No own heading (the pane header says "ports").
+- Pane mod (still named `ports`) listing one row per space working in a worktree of the shown space's repo (shown space first, same machine). Repo facts come from one `git rev-parse --git-common-dir` exec per new folder, cached at module level; `/mnt/...` folders count as no repo. No polling.
+- ▶ starts the worktree's `package.json` `start` script (else `dev`) with `bun run` via `bash -ic`, in a hidden core terminal: `hc run --bg --no-parent --outlive-parent --label devserver=<worktree>`. ■ runs `hc kill` + `hc rm`. ⧉ peeks at its output (`terminal.peek`). Exited servers show "exited (code)" and are removed on the next ▶.
+- While starting, one `WATCH` bash loop per server reads `hc read` every 0.3 s until it sees a URL (Vite's `Local:` line), then labels the terminal `devserver.url=<url>`. The row then shows `:port ↗`, which opens it in the Windows browser. Copies and restarts read the label, so it's found only once.
+- acquire's `bun start` may ask a swagger y/n question. A last line ending in `(y/n)` or `?` shows "asks" with y/n buttons (`hc send`), or "needs answer" for other questions.
 - The `dev` space layout profile (`space-layouts.json`) puts it right of the shell under Copilot (0.68 / 0.32).
-- Every dev tab has its own ports pane, alive while hidden, so copies share one probe: module-level `probe()` in main.js reuses the running or <3 s old result for the same machine and folders. The probe skips git on `/mnt/...` folders (slow from WSL).
 - Polling is tuned down because every mod `exec` starts a WSL session: my-status git status every 6 s, `agent-dirs.js` every 10 s per Copilot terminal.
 
 ## Prompt editor (Ctrl+G on Copilot)
