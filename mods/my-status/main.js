@@ -5,6 +5,7 @@ import { AgentDirs } from "./agent-dirs.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
 import { PullRequest } from "./pr.js";
+import { openPrompt } from "./prompt.js";
 
 // What a machine is called on screen; its real name (for hc and addresses) stays.
 const machineLabel = (m) => ({ localhost: "WSL" })[m] ?? m;
@@ -33,7 +34,11 @@ export default class WorkspaceStatus extends View {
     this.layouts.start(cx);
     cx.timer.every(1000, (cx) => { this.alerts.tick(cx); this.layouts.take(cx); });
     cx.spawn(async (cx) => {
-      for (;;) this.layouts.command(await nextCommand(), cx);
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "prompt") openPrompt(cx);
+        else this.layouts.command(c, cx);
+      }
     });
   }
 

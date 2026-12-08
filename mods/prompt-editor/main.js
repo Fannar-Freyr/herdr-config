@@ -1,0 +1,88 @@
+// A prompt editor for an agent's terminal: opened below it by Ctrl+G (my-status/prompt.js).
+// Ctrl+Enter pastes the text into the agent and submits it (hc send); Esc closes it and
+// keeps the draft for next time. props: { terminal }.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, EditorState, Editor } from "gpui-base";
+import { props, theme, settings, run, exec, focused, panes, notify, nextCommand } from "herdr";
+
+const local = (t) => t.split("/").pop();
+const machineOf = (t) => (t.includes("/") ? t.split("/")[0] : null);
+
+export default class PromptEditor extends View {
+  init(_props, cx) {
+    const t = theme();
+    this.target = props()?.terminal ?? null;
+    this.sending = false;
+    this.state = EditorState.new({
+      language: "markdown", value: localStorage.getItem("draft") ?? "", soft_wrap: true,
+      line_numbers: false, folding: false, font_family: settings().font_family,
+      syntax: {
+        keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
+        heading: t.ansi5, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi4, strong: t.ansi3, emphasis: t.ansi6,
+      },
+    });
+    this.state.on("change", () => localStorage.setItem("draft", this.state.value()));
+    // Ctrl+Enter: the editor takes the key (keys.json never sees it), adds a line break and
+    // reports a submit with `secondary`. Drop that line break, then send.
+    this.state.on("submit", (e, cx) => {
+      if (!e?.secondary) return;
+      cx.timer.after(0, (cx) => {
+        const at = this.state.selected_range().start, v = this.state.value();
+        if (at > 0 && v[at - 1] === "\n") this.state.set_value(v.slice(0, at - 1) + v.slice(at));
+        this.send(cx);
+      });
+    });
+    cx.timer.after(30, () => this.state.focus());
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "focus") this.state.focus();
+        else if (c === "send") this.send(cx);
+        else if (c === "cancel") this.leave();
+      }
+    });
+  }
+
+  // This copy's pane: the focused one when a key reached it, else this tab's prompt pane.
+  pane() {
+    const f = focused();
+    const mine = panes().filter((p) => p.mod === "prompt-editor");
+    return mine.find((p) => p.pane === f?.pane)?.pane ?? (mine.length === 1 ? mine[0].pane : null);
+  }
+
+  leave() {
+    const pane = this.pane();
+    if (this.target) run("pane.focus", { terminal: this.target });
+    if (pane) run("pane.close", { pane });
+  }
+
+  send(cx) {
+    const text = this.state.value().replace(/\s+$/, "");
+    if (!text.trim() || this.sending || !this.target) return;
+    this.sending = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" "$1"', local(this.target), text],
+          { on: machineOf(this.target), timeout: 20_000 });
+        if (r.code) throw new Error(r.stderr.trim() || `exit ${r.code}`);
+        localStorage.removeItem("draft");
+        this.leave();
+      } catch (e) {
+        notify({ title: "Couldn't send the prompt", body: String(e?.message ?? e), level: "error" });
+        this.sending = false;
+        cx.notify();
+      }
+    });
+  }
+
+  render() {
+    const t = theme();
+    const hint = (k, what) => h_flex().gap(4).child(div().text_color(t.muted).child(k)).child(div().child(what));
+    return v_flex().id("prompt").size_full().bg(t.background)
+      .child(div().flex_1().min_h(0).px(6).pt(4).child(Editor.new(this.state)))
+      .child(h_flex().h(22).flex_none().px(10).gap(14).items_center().text_size(11).text_color(t.dim)
+        .child(this.sending ? div().text_color(t.accent).child("Sending…") : hint("Ctrl+Enter", "send"))
+        .child(hint("Esc", "close, keep draft")));
+  }
+}

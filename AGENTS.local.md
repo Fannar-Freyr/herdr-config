@@ -204,3 +204,8 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - Pane mod listing listening dev servers (`ss -ltnpH` via `python3 -c PROBE`, `probe.js`) whose process cwd is in a worktree of the shown space's repo (matched by git common dir), grouped by space, shown space first. Polls every 3 s while the window is visible, on the space's machine.
 - Row tooltip: URL, worktree folder name, branch, command, cwd. Click a row opens `http://localhost:<port>`; hover shows × to kill the pid; clicking another space's group header selects that space. No own heading (the pane header says "ports").
 - The `dev` space layout profile (`space-layouts.json`) puts it right of the shell under Copilot (0.68 / 0.32).
+
+## Prompt editor (Ctrl+G on Copilot)
+
+- `keys.json` `terminal`: `ctrl-g` -> `my-status.prompt` (my-status is always shown, so it receives it). `my-status/prompt.js` opens `mods/prompt-editor` below the focused Copilot agent's pane (pane named "Prompt", Copilot pane grown back 120 px), or focuses the one already open in that tab. On any other terminal it forwards Ctrl+G with `terminal.send_key`. Agent apps that get it: `APPS` in prompt.js.
+- prompt-editor: Markdown editor with soft wrap, draft kept per terminal in localStorage. Ctrl+Enter sends (`hc send <t> <text>`: pastes, so newlines stay in one prompt, then presses Enter) and closes. The editor eats Ctrl+Enter before keys.json, so it's caught as the editor's `submit` event with `secondary` (and the line break it inserted is removed). `mod:prompt-editor` `escape` closes and keeps the draft. `herdr-app ls` doesn't list mod panes.
