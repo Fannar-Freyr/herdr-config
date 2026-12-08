@@ -40,7 +40,10 @@ export function bind(name, cx) {
 }
 
 // From render(), which may not bind: installs them again a step later when keys.json changed.
+// The step is a sleep, not `await null`: that continuation waits in the job queue every mod
+// shares and can run under another mod, whose bindings these would then be, dropped when it
+// reloads. A sleep resumes as this mod.
 export function watch(name, cx) {
   if (sign() === bound) return;
-  cx.spawn(async (cx) => { await null; bind(name, cx); });
+  cx.spawn(async (cx) => { await cx.sleep(0); bind(name, cx); });
 }

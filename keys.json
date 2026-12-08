@@ -110,11 +110,15 @@
     "ctrl-shift-d": "file-editor.duplicate",
     "ctrl-d": "file-editor.next-same",
     "alt-f3": "file-editor.next-change",
-    "alt-shift-f3": "file-editor.prev-change"
+    "alt-shift-f3": "file-editor.prev-change",
+    "ctrl-\\": "file-editor.split-right",
+    "ctrl-shift-\\": "file-editor.other-side"
   },
   "mod:file-editor > Input": {
     "ctrl-f": "file-editor.find",
     "ctrl-w": "file-editor.close",
-    "ctrl-shift-v": "file-editor.preview"
+    "ctrl-shift-v": "file-editor.preview",
+    "ctrl-\\": "file-editor.split-right",
+    "ctrl-shift-\\": "file-editor.other-side"
   }
 }
