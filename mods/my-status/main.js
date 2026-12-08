@@ -26,7 +26,7 @@ export default class WorkspaceStatus extends View {
     // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
     this.chip = null; this.chipSeq = 0;
     this.fx = {}; this.fxSeq = 0;
-    cx.timer.every(3000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), this.branch(), cx); } });
+    cx.timer.every(6000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), this.branch(), cx); } });
     // Lives here because the status bar is always on screen.
     this.alerts = new AgentAlerts();
     // Space layout profiles: asked for by the palette, the sidebar and my-worktree.

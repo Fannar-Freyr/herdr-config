@@ -16,7 +16,7 @@ for f in "$HOME"/.copilot/session-state/*/inuse.*.lock; do
     exit 0
   fi
 done`;
-const EVERY = 3000;
+const EVERY = 10000;
 
 export class AgentDirs {
   constructor() { this.dirs = new Map(); this.at = new Map(); this.busy = new Set(); }
