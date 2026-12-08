@@ -4,7 +4,7 @@
 // ⧉ peeks at its output. Nothing polls: the URL is read from the server's own output once.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, terminals, exec, hc, theme, run, checking, props, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, terminals, exec, hc, theme, run, checking, props, openOverlay, closeOverlay } from "herdr";
 
 const LABEL = "devserver";
 const ICON = (name) => `mods/ports/${name}.svg`;
@@ -20,7 +20,14 @@ for i in $(seq 1 200); do
   if [ "$last" != "$prev" ] && { [ -n "$prev" ] || printf '%s' "$last" | grep -qiE '(\\(y/n\\)|\\?)[[:space:]]*:?$'; }; then printf '%s' "$out"; exit 0; fi
   sleep 0.3
 done`;
-const REPO = `for d; do printf '%s\\n' "$(git -C "$d" rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null | tr '\\n' '\\t')"; done`;
+// Per folder: worktree top, git common dir (both empty outside git), and the package.json script
+// ▶ would run there (start, else dev, else empty).
+const REPO = `for d; do
+  g=$(git -C "$d" rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null | tr '\\n' '\\t')
+  top=$(printf '%s' "$g" | cut -f1); [ -n "$top" ] || { top=$d; g="$d\\t\\t"; }
+  s=; for k in start dev; do grep -q "\\"$k\\"[[:space:]]*:" "$top/package.json" 2>/dev/null && { s=$k; break; }; done
+  printf "%b%s\\n" "$g" "$s"
+done`;
 
 const base = (p) => (p ?? "").replace(/\/+$/, "").split("/").pop();
 const mine = (addr, on) => (on ? addr.startsWith(`${on}/`) : !addr.includes("/"));
@@ -45,11 +52,19 @@ export default class DevServers extends View {
 
   shown() { return spaces().find((s) => s.active) ?? null; }
 
+  // A space's folder, else where its first terminal is now (a space made without a folder has "").
+  where(s) {
+    if (s.folder) return s.folder;
+    const tabs = s.tabs.map((t) => t.id);
+    return panes().filter((p) => p.terminal && p.cwd && tabs.includes(p.tab))
+      .sort((a, b) => tabs.indexOf(a.tab) - tabs.indexOf(b.tab))[0]?.cwd ?? "";
+  }
+
   // Asks git once per new folder; render reads the answers from `repos`.
   learn(on, folders, cx) {
     const key = (f) => `${on ?? ""}|${f}`;
     const todo = folders.filter((f) => !repos.has(key(f)) && !asking.has(key(f)));
-    for (const f of todo.filter((f) => f.startsWith("/mnt/"))) repos.set(key(f), null);
+    for (const f of todo.filter((f) => f.startsWith("/mnt/"))) repos.set(key(f), { top: f, common: null, script: null, skipped: true });
     const ask = todo.filter((f) => !f.startsWith("/mnt/"));
     if (!ask.length || checking()) return;
     ask.forEach((f) => asking.add(key(f)));
@@ -57,8 +72,11 @@ export default class DevServers extends View {
       try {
         const r = await exec("sh", ["-c", REPO, "sh", ...ask], { on, timeout: 15000 });
         const lines = r.stdout.split("\n");
-        ask.forEach((f, i) => { const [top, common] = (lines[i] ?? "").split("\t"); repos.set(key(f), top && common ? { top, common } : null); });
-      } catch { ask.forEach((f) => repos.set(key(f), null)); }
+        ask.forEach((f, i) => {
+          const [top, common, script] = (lines[i] ?? "").split("\t");
+          repos.set(key(f), { top: top || f, common: common || null, script: script || null });
+        });
+      } catch { ask.forEach((f) => repos.set(key(f), { top: f, common: null, script: null })); }
       ask.forEach((f) => asking.delete(key(f)));
       cx.notify();
     });
@@ -69,15 +87,19 @@ export default class DevServers extends View {
     const shown = this.shown();
     if (!shown) return { repo: null, list: [] };
     const on = shown.machine ?? null;
-    const near = [shown, ...spaces().filter((s) => s.id !== shown.id && (s.machine ?? null) === on)].filter((s) => s.folder);
-    this.learn(on, [...new Set(near.map((s) => s.folder))], cx);
-    const fact = (s) => repos.get(`${on ?? ""}|${s.folder}`);
-    const own = fact(shown);
+    const near = [shown, ...spaces().filter((s) => s.id !== shown.id && (s.machine ?? null) === on)]
+      .map((s) => ({ s, folder: this.where(s) })).filter((n) => n.folder);
+    if (!near.length || near[0].s.id !== shown.id) return { repo: null, list: [] };
+    this.learn(on, [...new Set(near.map((n) => n.folder))], cx);
+    const fact = (n) => repos.get(`${on ?? ""}|${n.folder}`);
+    const own = fact(near[0]);
     if (own === undefined) return { repo: null, list: null };
-    if (!own) return { repo: null, list: shown.folder ? [{ top: shown.folder, space: shown }] : [] };
+    // Worktrees without a start/dev script stay out unless a server of ours still runs there.
+    const keep = (f) => f.script || this.server(f.top, on);
+    if (!own.common) return { repo: null, list: keep(own) ? [{ top: own.top, space: shown, script: own.script }] : [], own };
     const seen = new Map();
-    for (const s of near) { const f = fact(s); if (f?.common === own.common && !seen.has(f.top)) seen.set(f.top, { top: f.top, space: s }); }
-    return { repo: base(own.common.replace(/\/\.git$/, "")), list: [...seen.values()] };
+    for (const n of near) { const f = fact(n); if (f?.common === own.common && !seen.has(f.top) && keep(f)) seen.set(f.top, { top: f.top, space: n.s, script: f.script }); }
+    return { repo: base(own.common.replace(/\/\.git$/, "")), list: [...seen.values()], own };
   }
 
   server(top, on) {
@@ -218,7 +240,7 @@ export default class DevServers extends View {
         .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => this.output(srv.address, r.space.name), 13)))
         .child(live
           ? this.button(t, `dev-stop-${i}`, "stop", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx), 10, true)
-          : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Start the dev server in ${base(r.top)}`, (cx) => this.start(r.top, on, cx), 11, true)));
+          : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Run "${r.script ?? "start"}" in ${base(r.top)}`, (cx) => this.start(r.top, on, cx), 11, true)));
   }
 
   answerChip(t, id, text, color, question, addr) {
@@ -232,14 +254,15 @@ export default class DevServers extends View {
     if (props()?.bar) return this.bar(t);
     const shown = this.shown();
     const on = shown?.machine ?? null;
-    const { repo, list } = this.rows(cx);
+    const { repo, list, own } = this.rows(cx);
     const say = (text) => div().px(10).py(8).text_size(11.5).text_color(t.dim).child(text);
     const running = (list ?? []).filter((r) => this.server(r.top, on)?.state === "live").length;
     const body = !shown ? [say("No space shown")]
       : list === null ? [say("Reading the repository…")]
-      : !list.length ? [say("No folder here")]
+      : !list.length ? [say(!own ? "No folder here" : own.skipped ? "Windows folders (/mnt) aren't checked"
+          : `No start or dev script in ${own.common ? "this repository's" : "this folder's"} package.json`)]
       : [h_flex().flex_none().h(22).px(8).gap(6).items_center().text_size(10.5)
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.dim).child((repo ?? base(shown.folder)).toUpperCase()))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.dim).child((repo ?? base(list[0].top)).toUpperCase()))
           .when(running > 0, (e) => e.child(div().flex_none().text_color(t.ansi2).child(`${running} running`))),
          ...list.map((r, i) => this.row(t, r, on, shown.id, i, cx))];
     return v_flex().id("ports").size_full().bg(t.background).text_size(12)
