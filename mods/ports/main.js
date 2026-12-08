@@ -4,7 +4,7 @@
 // ⧉ peeks at its output. Nothing polls: the URL is read from the server's own output once.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, terminals, exec, hc, theme, run, checking } from "herdr";
+import { spaces, terminals, exec, hc, theme, run, checking, props, openOverlay, closeOverlay } from "herdr";
 
 const LABEL = "devserver";
 const ICON = (name) => `mods/ports/${name}.svg`;
@@ -129,6 +129,26 @@ export default class DevServers extends View {
     cx.spawn(async () => { await hc(["send", addr, text]).catch(() => {}); });
   }
 
+  // The server's output in an 800×350 window: this mod as its title bar (props.bar), then the terminal.
+  output(addr, name) {
+    openOverlay({ kind: "window", key: `dev-output-${addr}`, width: 800, height: 350, layout: { type: "column", children: [
+      { type: "block", size: { px: 30 }, content: { mod: "ports", props: { bar: addr, title: name } } },
+      { type: "block", content: { terminal: addr } }] } });
+  }
+
+  bar(t) {
+    const { bar: addr, title, overlay } = props();
+    const url = terminals().find((x) => x.address === addr)?.labels?.[`${LABEL}.url`];
+    return h_flex().id("dev-bar").size_full().pl(10).pr(4).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
+      .child(svg(ICON("output")).size(13).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_medium().child(title))
+      .when(Boolean(url), (e) => e.child(div().flex_none().text_color(t.ansi2).text_size(11).child(url)))
+      .child(div().id("dev-bar-close").flex_none().size(22).flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => closeOverlay(overlay)).child("✕"));
+  }
+
   stop(addr, cx) {
     cx.spawn(async (cx) => {
       await hc(["kill", addr]).catch(() => {});
@@ -190,9 +210,9 @@ export default class DevServers extends View {
         .cursor_pointer().bg(alpha(t.ansi2, 0.14)).text_color(t.ansi2).text_size(11).font_semibold()
         .hover((s) => s.bg(alpha(t.ansi2, 0.26))).tooltip(`Open ${url}`)
         .on_click((_e, cx) => cx.open_url(url))
-        .child(`:${port}`).child(svg(ICON("open")).size(10).flex_none())))
+        .child(port).child(svg(ICON("open")).size(10).flex_none())))
       .child(h_flex().flex_none().gap(1).items_center()
-        .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => run("terminal.peek", { terminal: srv.address }), 13)))
+        .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => this.output(srv.address, r.space.name), 13)))
         .child(live
           ? this.button(t, `dev-stop-${i}`, "stop", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx), 10, true)
           : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Start the dev server in ${base(r.top)}`, (cx) => this.start(r.top, on, cx), 11, true)));
@@ -206,6 +226,7 @@ export default class DevServers extends View {
 
   render(cx) {
     const t = theme();
+    if (props()?.bar) return this.bar(t);
     const shown = this.shown();
     const on = shown?.machine ?? null;
     const { repo, list } = this.rows(cx);
