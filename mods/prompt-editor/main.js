@@ -1,8 +1,10 @@
-// A prompt editor for an agent's terminal: opened below it by Ctrl+G (my-status/prompt.js).
-// Ctrl+Enter pastes the text into the agent and submits it (hc send); Esc closes it and
-// keeps the draft for next time. props: { terminal }.
+// A prompt editor for an agent's terminal: opened to its right by Ctrl+G (my-status/prompt.js).
+// Lists go on as in file-editor: Enter after "- " or "1. " starts the next item, Enter on an
+// empty item ends the list. Ctrl+Enter pastes the text into the agent and submits it (hc send);
+// Esc closes it and keeps the draft for next time. props: { terminal }.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, EditorState, Editor } from "gpui-base";
+import { continued } from "./lists.js";
 import { props, theme, settings, run, exec, focused, panes, notify, nextCommand } from "herdr";
 
 const local = (t) => t.split("/").pop();
@@ -21,11 +23,28 @@ export default class PromptEditor extends View {
         heading: t.ansi5, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi4, strong: t.ansi3, emphasis: t.ansi6,
       },
     });
-    this.state.on("change", () => localStorage.setItem("draft", this.state.value()));
+    this.text = this.prev = this.state.value();
+    this.state.on("change", () => {
+      const text = this.state.value();
+      if (text === this.text) return;
+      this.prev = this.text;
+      this.text = text;
+      localStorage.setItem("draft", text);
+    });
     // Ctrl+Enter: the editor takes the key (keys.json never sees it), adds a line break and
     // reports a submit with `secondary`. Drop that line break, then send.
     this.state.on("submit", (e, cx) => {
-      if (!e?.secondary) return;
+      if (!e?.secondary) {
+        // Enter in a list: the next "- " or number, or the list ends on an empty item.
+        const sel = this.state.selected_range();
+        if (e?.shift || sel.start !== sel.end) return;
+        const r = continued(this.prev, this.text, sel.start);
+        if (!r) return;
+        this.state.set_selected_range(r.range);
+        this.state.replace(r.insert);
+        this.state.set_selected_range(r.select);
+        return;
+      }
       cx.timer.after(0, (cx) => {
         const at = this.state.selected_range().start, v = this.state.value();
         if (at > 0 && v[at - 1] === "\n") this.state.set_value(v.slice(0, at - 1) + v.slice(at));
