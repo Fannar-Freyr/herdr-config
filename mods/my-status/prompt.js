@@ -14,7 +14,11 @@ export function openPrompt(cx) {
     return;
   }
   const open = panes().find((p) => p.mod === "prompt-editor" && p.tab === f.tab);
-  if (open) return run("pane.focus", { pane: open.pane });
+  if (open) {
+    run("pane.focus", { pane: open.pane });
+    run("prompt-editor.focus"); // pane.focus doesn't put the keyboard in the editor itself
+    return;
+  }
   const before = new Set(panes().map((p) => p.pane));
   run("pane.split", { pane: f.pane, direction: "right", mod: "prompt-editor", props: { terminal: agent.address } });
   // Name it once it shows up.

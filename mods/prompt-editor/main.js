@@ -51,15 +51,22 @@ export default class PromptEditor extends View {
         this.send(cx);
       });
     });
-    cx.timer.after(30, () => this.state.focus());
+    const end = this.text.length; // a draft goes on where it stopped
+    this.state.set_selected_range({ start: end, end });
+    this.focusSoon(cx);
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (c === "focus") this.state.focus();
+        if (c === "focus") this.focusSoon(cx);
         else if (c === "send") this.send(cx);
         else if (c === "cancel") this.leave();
       }
     });
+  }
+
+  // After the pane itself has taken the keyboard.
+  focusSoon(cx) {
+    cx.timer.after(30, () => this.state.focus());
   }
 
   // This copy's pane: the focused one when a key reached it, else this tab's prompt pane.
@@ -95,11 +102,19 @@ export default class PromptEditor extends View {
     });
   }
 
+  // Text as the terminal draws it: its font, size, weight (500 unless set) and the theme's
+  // terminal_foreground (theme().foreground is the UI's, not the terminal's).
+  editor(t) {
+    const s = settings();
+    return Editor.new(this.state).size_full().font_family(s.font_family).text_size(Number(s.font_size) || 14)
+      .font_weight(Number(s.font_weight) || 500).text_color(t.terminal_foreground ?? t.foreground);
+  }
+
   render() {
     const t = theme();
     const hint = (k, what) => h_flex().gap(4).child(div().text_color(t.muted).child(k)).child(div().child(what));
     return v_flex().id("prompt").size_full().bg(t.background)
-      .child(div().flex_1().min_h(0).px(6).pt(4).child(Editor.new(this.state)))
+      .child(div().flex_1().min_h(0).px(6).pt(4).child(this.editor(t)))
       .child(h_flex().h(22).flex_none().px(10).gap(14).items_center().text_size(11).text_color(t.dim)
         .child(this.sending ? div().text_color(t.accent).child("Sending…") : hint("Ctrl+Enter", "send"))
         .child(hint("Esc", "close, keep draft")));
