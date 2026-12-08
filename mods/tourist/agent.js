@@ -2,7 +2,7 @@
 // LOCAL: adds GitHub Copilot CLI (askCopilot) and runs in WSL mode (wsl.js); see AGENTS.local.md.
 import { exec, hc, readTextFile, writeTextFile, appHome } from "herdr";
 import * as fs from "fs/promises";
-import { AGENTS, TOOLS, FIX_TOOLS, COPILOT_TOOLS, COPILOT_FIX_TOOLS } from "./constants.js";
+import { AGENTS, TOOLS, FIX_TOOLS, COPILOT_TOOLS, COPILOT_FIX_TOOLS, COPILOT_MODEL } from "./constants.js";
 import { guest, winHost } from "./wsl.js";
 
 let jobs = 0; // numbers each call's temp files
@@ -173,7 +173,7 @@ export class AgentSession {
       ? shq(`Read the file ${guest(inFile)} and follow the instructions in it exactly. Reply only as it asks.`)
       : `"$(cat ${shq(guest(inFile))})"`;
     const flags = ["-s", "--no-ask-user", "--no-color", `--session-id=${this.id}`,
-      ...(this.write ? COPILOT_FIX_TOOLS : COPILOT_TOOLS), ...(long ? ["--add-dir", guest(dir)] : [])];
+      ...COPILOT_MODEL, ...(this.write ? COPILOT_FIX_TOOLS : COPILOT_TOOLS), ...(long ? ["--add-dir", guest(dir)] : [])];
     // copilot is a node script: its own bin folder (nvm) has the node it needs.
     const bin = exe.includes("/") ? `PATH=${shq(exe.replace(/\/[^/]+$/, ""))}:"$PATH" ` : "";
     const script = `${bin}${shq(exe)} -p ${ask} ${flags.map(shq).join(" ")} < /dev/null > ${shq(guest(outFile))} 2> ${shq(guest(errFile))}`;

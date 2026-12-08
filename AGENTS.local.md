@@ -217,7 +217,7 @@ Guided code tours and PR reviews, from CodeyPacker/herdr-mods `tourist/` at `c17
 Opened from the command palette ("Tourist: guided code tour"); no key (upstream's
 `ctrl-shift-g` clashes with git-panel). Local patches, marked `LOCAL`; re-apply them when updating:
 - Copilot CLI support (`agent.js` `askCopilot`, `constants.js` `COPILOT_TOOLS`/`COPILOT_FIX_TOOLS`,
-  copilot first in `AGENTS`). Detection falls back to `bash -lic "type -P"` because copilot lives under nvm.
+  copilot first in `AGENTS`, `COPILOT_MODEL`: Claude Opus 5.5, medium effort). Detection falls back to `bash -lic "type -P"` because copilot lives under nvm.
 - WSL mode (`wsl.js`): `exec` runs in the distro, so Windows paths go through `guest()`,
   worktrees live in `~/.local/share/tourist/worktrees`, URLs open with `explorer.exe`.
 - GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
