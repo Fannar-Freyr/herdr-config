@@ -2,14 +2,15 @@
 // remotes, hub, kind, … } }. `branch` is the one HEAD is on (null: detached) and `head` its
 // commit, as the panel showed them; `remotes` the remotes' names; `hub` the repository's
 // address on GitHub, or null. `kind` says what was clicked, and what else is there:
-//   "commit": { sha, subject, branches?, run? }  run: its workflow run on GitHub
+//   "commit": { sha, subject, branches?, selected?, run? }  run: its workflow run on GitHub;
+//                                               selected: the other commit selected in the graph
 //   "branch": { name, sha, upstream, remote, remoteBranch, ahead, behind, gone, pr? }
 //   "remote": { name ("origin/x"), sha, remote, short, local }   local: a local branch has that name
 //   "tag":    { name, sha, release? }
 //   "stash":  { ref, sha, subject }
-//   "file":   { path, mark, staged, work, both }   work: an uncommitted one (else a commit's);
+//   "file":   { path, mark, staged, work, both, untrackedOnly }  work: an uncommitted one (else a commit's);
 //                                               both: it has staged changes and others
-//   "work":   { staged, unstaged }              the counts
+//   "work":   { staged, unstaged, untrackedOnly }  the counts; untrackedOnly describes the whole list
 //   "repo":   {}                                the header
 //   "repos":  { repos: [{ root, kind }], base, states }  the repositories to choose from; kind
 //                                               is "around", "here" or "inside" (of `base`);
@@ -32,7 +33,7 @@ const ICON = {
   copy: `mods/${MOD}/copy.svg`, open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, fetch: `mods/${MOD}/fetch.svg`,
   up: `mods/${MOD}/up.svg`, down: `mods/${MOD}/down.svg`, tag: `mods/${MOD}/tag.svg`, stash: `mods/${MOD}/stash.svg`,
   discard: `mods/${MOD}/discard.svg`, edit: `mods/${MOD}/edit.svg`, branch: "mods/workspace-chrome/git-branch.svg",
-  graph: `mods/${MOD}/graph.svg`, write: `mods/${MOD}/write.svg`, folder: "mods/workspace-chrome/folder.svg", none: null, plus: "mods/workspace-chrome/plus.svg", minus: "mods/workspace-chrome/minus.svg", check: "mods/workspace-chrome/check.svg",
+  history: "mods/workspace-chrome/clock.svg", graph: `mods/${MOD}/graph.svg`, write: `mods/${MOD}/write.svg`, folder: "mods/workspace-chrome/folder.svg", none: null, plus: "mods/workspace-chrome/plus.svg", minus: "mods/workspace-chrome/minus.svg", check: "mods/workspace-chrome/check.svg",
 };
 const short = (sha) => sha.slice(0, 7);
 
@@ -52,11 +53,23 @@ function rows(m) {
   const copy = (label, text, rule) => ({ label, icon: "copy", rule, act: ask({ op: "copy", text }) });
   const web = (label, url, rule) => ({ label, icon: "open", rule, act: ask({ op: "url", url }) });
   const naming = (n) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { ...at, ...n } } });
-  const confirm = (c) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 188, props: { confirm: c } });
+  const confirm = (c) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: c.request.op === "discard-all" ? 220 : 188, props: { confirm: c } });
   const review = (branch) => ({ label: "Review branch…", icon: "graph", act: ask({ op: "choose-review-base", branch, tab: m.tab }) });
   const origin = m.remotes?.includes("origin") ? "origin" : m.remotes?.[0] ?? null;
   const here = { branch: m.branch ?? null };
   const inGraph = (rule) => ({ label: "Show in Graph", icon: "graph", rule, act: ask({ op: "show", sha: m.sha }) });
+  const discardAll = (rule) => ({
+    label: "Discard All…", icon: "discard", rule,
+    act: confirm({
+      title: "Discard all changes in this repository?",
+      detail: m.untrackedOnly
+        ? "Only untracked files are present. If included, they can be recovered from Stashes. Ignored files stay untouched."
+        : "Staged and unstaged changes go into one recovery stash. Untracked files stay unless included below. Ignored files stay untouched.",
+      button: "Discard All",
+      untrackedOnly: m.untrackedOnly,
+      request: { ...at, op: "discard-all", expect: { ...here, refs: [["HEAD", m.head ?? null]] } },
+    }),
+  });
 
   if (m.kind === "commit") {
     out.push({ section: `${short(m.sha)}  ${m.subject ?? ""}` });
@@ -64,6 +77,8 @@ function rows(m) {
     const branches = [...new Set(m.branches)];
     if (branches.length === 1) out.push(copy("Copy Branch Name", branches[0]));
     else for (const name of branches) out.push({ ...copy(`Copy ${name}`, name), tip: name });
+    // What changed between the commit selected in the graph and this one, opened in Git Diff.
+    if (m.selected && m.selected !== m.sha) out.push({ label: "Compare with Selected Commit", icon: "graph", rule: true, act: ask({ op: "compare", sha: m.sha, with: m.selected, tab: m.tab }) });
     // At the commit HEAD is on, a new branch can be switched to without touching a file.
     out.push({ label: "New Branch Here…", icon: "branch", rule: true, act: naming({ what: "branch", at: m.sha, go: m.sha === m.head }) });
     out.push({ label: "New Tag Here…", icon: "tag", act: naming({ what: "tag", at: m.sha }) });
@@ -147,8 +162,11 @@ function rows(m) {
         : { label: "Stage", icon: "plus", act: ask({ op: "stage", paths: [m.path], expect: here }) });
     }
     if (m.mark !== "D") out.push({ label: "Open in Editor", icon: "edit", act: ask({ op: "edit", path: m.path }) });
+    // The commits that changed the file. One git doesn't have yet has none.
+    if (m.mark !== "U" && !(m.work && m.mark === "A")) out.push({ label: "Open History", icon: "history", act: ask({ op: "history", path: m.path, tab: m.tab }) });
     out.push(copy("Copy Path", m.path));
-    if (m.work && !m.staged && m.mark !== "!") out.push({
+    const discardFile = m.work && !m.staged && m.mark !== "!";
+    if (discardFile) out.push({
       label: "Discard Changes…", icon: "discard", rule: true,
       act: confirm({
         title: m.mark === "U" ? `Remove “${name}”?` : `Discard the changes to “${name}”?`,
@@ -159,11 +177,13 @@ function rows(m) {
         request: { ...at, op: "discard", path: m.path, expect: here },
       }),
     });
+    if (m.work) out.push(discardAll(!discardFile));
   } else if (m.kind === "work") {
     out.push({ section: "Uncommitted changes" });
     if (m.unstaged) out.push({ label: "Stage All", icon: "plus", act: ask({ op: "stage", expect: here }) });
     if (m.staged) out.push({ label: "Unstage All", icon: "minus", act: ask({ op: "unstage", expect: here }) });
     out.push({ label: "Stash All", icon: "stash", rule: true, act: ask({ op: "stash", expect: here }) });
+    if (m.staged || m.unstaged) out.push(discardAll(false));
   } else if (m.kind === "checkouts") {
     out.push({ section: `Open checkout of ${m.name}` });
     for (const place of m.places) out.push({

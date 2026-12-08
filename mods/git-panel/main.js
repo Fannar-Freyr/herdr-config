@@ -6,15 +6,17 @@
 //               something in it moved (`stamp`)
 //   graph()     the list of commits; cell() draws one row's lines; near its end (nearEnd())
 //               the next page of the log is read by itself (loadMore())
-//   refs()      the lists of branches, remotes, tags and stashes
-//   detail()    what is selected: the uncommitted files, a commit's, a stash's
+//   refs()      the other view: branches, stashes, remotes and tags in sections (refs.js
+//               orders, filters and caps them), with a filter above and buttons on a row
+//   detail()    what is selected: the uncommitted files, a commit's, a stash's, or what
+//               two commits differ by (compare(), pair(), compared())
 //   act()       runs a request (ops.js) and says what went wrong
 //   show()      asks the tab's diff pane for a file; edit() asks its editor
 //
 // The panel reads only while it is on screen (shows()), and writes only what ops.js lists.
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
 import Menu, { any, height } from "./menu.js";
 import Naming from "./naming.js";
@@ -26,6 +28,7 @@ import * as hub from "./hub.js";
 import * as git from "./git.js";
 import * as write from "./write.js";
 import * as checkout from "./checkout.js";
+import { sections, isFolded } from "./refs.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
 
 const MOD = "git-panel";
@@ -40,6 +43,8 @@ const CLAUDE = "#d97757";
 const ROW = 26, LANE = 12, PAD = 9, LANES = 9;
 // In a row: the circle with the author's initials, and the least room the date has.
 const AVATAR = 16, AGO = 28;
+// About the room a Refs row's buttons take: one with a word on it, and the menu's.
+const ACTS = 100;
 // The key of the row for what is not committed yet.
 const WORK = "WORK";
 // Commits read at first, and more with each "Load more".
@@ -129,6 +134,23 @@ function visible() {
   return walk(layout(), true) !== false;
 }
 
+// Whether this mod's block in the layout is inside the `sheet`, where Herdr 0.1.19 draws its own
+// Changes bare (`props: { bare: true }`). This one takes no new props: views with the same props
+// share `localStorage`, and the commit drafts are kept there. One walk a draw, from `render()`.
+function inSheet() {
+  const walk = (node, inside) => {
+    if (!node || typeof node !== "object") return null;
+    const here = inside || node.id === "sheet";
+    if (node.content?.mod === MOD) return here;
+    for (const child of node.children ?? []) {
+      const found = walk(child, here);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  return walk(layout(), false) === true;
+}
+
 export default class GitPanel extends View {
   init(_props, cx) {
     // Opened by itself as a popup or a dialog: the menu, the name prompt, the question.
@@ -178,7 +200,17 @@ export default class GitPanel extends View {
     this.input.on("submit", (e, cx) => { if (e?.secondary) this.commit(cx); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    // The Refs view's filter. `filter` and `hot` (a row's id, drawn as under the pointer) are
+    // for a test window and the pictures, as `view` is: neither can be typed or hovered there.
+    this.find = InputState.new({ placeholder: "Filter branches, tags and stashes" });
+    // "Show all" was said of the list as it was: another filter starts cut again.
+    this.find.on("change", (_e, cx) => { this.query = this.find.value(); this.all = {}; cx.notify(); });
+    this.find.on("focus", (_e, cx) => { this.finding = true; cx.notify(); });
+    this.find.on("blur", (_e, cx) => { this.finding = false; cx.notify(); });
+    this.given = typeof p?.filter === "string" ? p.filter : "";
+    this.filter(this.given);
     this.reset();
+    if (typeof p?.hot === "string") this.hot = p.hot;
     if (checking()) return;
     cx.timer.every(TICK, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
@@ -247,10 +279,12 @@ export default class GitPanel extends View {
   reset() {
     this.context = null; this.root = null; this.on = null; this.common = null; this.state = null;
     this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.stashes = []; this.remoteNames = [];
+    // The branches whose commits are all in HEAD.
+    this.merged = new Map();
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
     this.limit = PAGE; this.more = false; this.paged = null; this.stamp = null;
-    this.sel = null; this.details = new Map(); this.empty = null; this.offer = null;
+    this.sel = null; this.details = new Map(); this.empty = null; this.offer = null; this.wanted = null;
     this.job = null;
     this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
     this.turn = (this.turn ?? 0) + 1;
@@ -261,8 +295,12 @@ export default class GitPanel extends View {
 
   // A task begun while the panel is drawn. Its first step would run inside the draw itself,
   // where asking for another draw is refused, and that ends the task: so it waits one step.
+  // A sleep, not `await null`: that continuation waits in the job queue every mod shares and
+  // can run under another mod, which would then own what it makes. A sleep resumes as this one.
+  // Not in a check: it ends before the sleep does, and would warn of a stranded task.
   after(cx, body) {
-    cx.spawn(async (cx) => { await null; await body(cx); });
+    if (checking()) return;
+    cx.spawn(async (cx) => { await cx.sleep(0); await body(cx); });
   }
 
   tick(cx) {
@@ -359,10 +397,19 @@ export default class GitPanel extends View {
     const limit = this.limit;
     const stamp = `${git.hash(refs.stdout)}:${git.hash(stashes.stdout)}:${st.oid}:${st.branch}:${dirty}:${limit}`;
     let log = null;
+    let merged = null;
     if (stamp !== this.stamp || at.root !== this.root) {
-      log = await ask(git.logArgs(limit, Boolean(st.oid)));
+      // With the log, since both change only when a ref or HEAD moves. Merged into the commit
+      // the status named, not into `HEAD`, which may have moved since. Before the first commit
+      // there is none: no branch is marked then.
+      [log, merged] = await Promise.all([ask(git.logArgs(limit, Boolean(st.oid))), git.oid(st.oid) ? ask(git.mergedArgs(st.oid)) : null]);
       if (this.key() !== context) return;
     }
+    // Another repository's Refs list starts with no filter and its long sections cut. Not in
+    // `reset()`: that runs for every other folder of the same repository too, and a `cd` in a
+    // terminal would empty what was typed. A test window's filter (`given`) comes back.
+    const listed = JSON.stringify([on ?? null, at.root]);
+    if (listed !== this.listed) { this.listed = listed; this.filter(this.given ?? ""); }
     this.root = at.root; this.on = on; this.common = at.common; this.state = at.state; this.error = null;
     this.showDraft(JSON.stringify([on ?? null, at.root]));
     this.status = st;
@@ -372,16 +419,20 @@ export default class GitPanel extends View {
       const r = git.parseRefs(refs.stdout, this.remoteNames);
       this.heads = r.heads; this.remotes = r.remotes; this.tags = r.tags.sort((a, b) => b.time - a.time);
       this.stashes = git.parseStashes(stashes.stdout);
+      this.merged = merged?.code === 0 ? git.parseMerged(merged.stdout) : new Map();
       this.history(log.code === 0 ? git.parseLog(log.stdout) : [], dirty, limit);
       this.stamp = stamp;
     }
     // What was selected may be gone: a commit rewritten, the last change committed.
     if (this.offer && this.offer.branch !== st.branch) this.offer = null;
     if (this.sel?.kind === "work" && !dirty && !this.offer) this.sel = null;
-    if (this.sel?.kind === "commit" && !this.index.has(this.sel.sha)) this.sel = null;
+    // Of two commits compared, the one still there stays selected by itself.
+    if (this.sel?.kind === "commit" && this.sel.other && !this.index.has(this.sel.other)) this.sel = { kind: "commit", sha: this.sel.sha };
+    if (this.sel?.kind === "commit" && !this.index.has(this.sel.sha)) this.sel = this.sel.other ? { kind: "commit", sha: this.sel.other } : null;
     if (this.sel?.kind === "stash" && !this.stashes.some((s) => s.sha === this.sel.sha)) this.sel = null;
     if (!this.sel) this.sel = dirty ? { kind: "work" } : st.oid && this.index.has(st.oid) ? { kind: "commit", sha: st.oid } : null;
     if (this.sel?.kind === "commit") this.load(this.sel.sha);
+    this.between();
   }
 
   // The repositories there are to choose from, for the folder the pane is in: the one it is
@@ -473,30 +524,37 @@ export default class GitPanel extends View {
     this.pills = pills;
   }
 
-  // A commit's message and files (a stash is a commit too), read once.
-  load(sha, stash) {
-    if (this.details.has(sha)) return;
+  // A commit's message and files (a stash is a commit too), read once. `base`: the files
+  // that differ between that commit and this one instead, kept under both their names.
+  load(sha, stash, base) {
+    const key = base ? `${base}..${sha}` : sha;
+    if (this.details.has(key)) return;
     const root = this.root, on = this.on, entry = { loading: true };
-    this.details.set(sha, entry);
+    this.details.set(key, entry);
     if (this.details.size > 60) this.details.delete(this.details.keys().next().value);
     const ask = (args) => exec("git", [...git.READ, ...args], { cwd: root, on });
     this.spawn(async (cx) => {
       try {
-        const parents = stash ? [`${sha}^1`] : this.commits[this.index.get(sha)]?.parents ?? [];
+        const parents = base ? [base] : stash ? [`${sha}^1`] : this.commits[this.index.get(sha)]?.parents ?? [];
         let from = parents[0];
         if (!from) {
           // A first commit is compared with nothing: git's empty tree.
           this.empty ??= (await ask(["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
           from = this.empty;
         }
-        const [body, names, stats] = await Promise.all([
-          ask(["show", "-s", "--format=%B", sha]),
+        const [body, names, stats, line] = await Promise.all([
+          base ? null : ask(["show", "-s", "--format=%B", sha]),
           ask(["diff", "--name-status", "-z", "--no-renames", from, sha]),
           ask(["diff", "--numstat", "-z", "--no-renames", from, sha]),
+          base ? ask(["merge-base", "--is-ancestor", base, sha]) : null,
         ]);
+        if (base && names.code !== 0) throw new Error(names.stderr.trim() || "git diff failed");
+        // Git answers 1 when the older commit is not behind the newer one: the two are on
+        // separate lines of history, and the diff also undoes what only the older one has.
+        entry.apart = line?.code === 1;
         const counts = git.parseNumstat(stats.stdout);
         entry.files = git.parseNameStatus(names.stdout).map((f) => ({ ...f, ...(counts[f.path] ?? {}) }));
-        entry.body = body.stdout.trim();
+        entry.body = body?.stdout.trim() ?? "";
         if (stash) {
           // The files git didn't have yet are in a commit of their own, when there were any.
           const extra = await ask(["rev-parse", "-q", "--verify", `${sha}^3`]);
@@ -507,6 +565,7 @@ export default class GitPanel extends View {
         }
       } catch (e) { entry.error = String(e?.message ?? e); }
       entry.loading = false;
+      if (this.wanted?.key === key) this.first();
       cx.notify();
     });
   }
@@ -560,12 +619,24 @@ export default class GitPanel extends View {
     if (r.op === "copy") { cx.write_to_clipboard(String(r.text ?? "")); this.say("Copied"); return; }
     if (r.op === "url") { if (/^https:\/\//.test(r.url ?? "")) cx.open_url(r.url); return; }
     if (r.op === "edit") { this.edit(r.path); return; }
+    if (r.op === "history") { this.fileHistory(r.path, r.tab); return; }
     if (r.op === "choose-review-base") { this.branches(r); return; }
     if (r.op === "review-branch") {
       this.pane(DIFF, { root: this.root, source: { kind: "branch", branch: r.branch, base: r.base } }, r.tab);
       return;
     }
     if (r.op === "show") { this.go(r.sha, true); return; }
+    if (r.op === "compare") {
+      // With the commit that was selected when the menu opened, if both are still shown. The
+      // menu's choice is a command, where a click on a row only selects: Git Diff opens on
+      // the first file that differs, in the tab the menu was opened in.
+      if (!this.index.has(r.sha) || !this.index.has(r.with) || r.sha === r.with) return;
+      this.pick({ kind: "commit", sha: r.with, other: r.sha });
+      const p = this.pair();
+      this.wanted = { key: `${p.from.sha}..${p.to.sha}`, tab: r.tab ?? null };
+      if (this.details.get(this.wanted.key)?.loading === false) this.first();
+      return;
+    }
     if (r.op === "pick-branch") { await this.pickBranch(r, cx); return; }
     if (r.op === "repo") { this.choose(r.to); this.refresh(cx); return; }
     if (r.op === "open-checkout") { await this.openCheckout(r, cx); return; }
@@ -734,15 +805,84 @@ export default class GitPanel extends View {
     if (sel.kind !== "work") this.offer = null;
     if (sel.kind === "commit") {
       this.load(sel.sha);
+      this.between();
       const at = this.index.get(sel.sha);
       if (reveal && at !== undefined) this.scroll.scroll_to_item(at, "center");
     } else if (sel.kind === "stash") this.load(sel.sha, true);
   }
 
+  // Puts away what was chosen (a stash, in the Refs view): back to what a read selects by
+  // itself, what is not committed or else HEAD's commit.
+  unpick() {
+    const st = this.status;
+    this.sel = st.staged.length + st.unstaged.length ? { kind: "work" } : st.oid && this.index.has(st.oid) ? { kind: "commit", sha: st.oid } : null;
+    if (this.sel?.kind === "commit") this.load(this.sel.sha);
+  }
+
+  // A second commit, to compare with the one selected (a Shift-click on its row, or the
+  // menu's "Compare with Selected Commit"): `sel.other`. The first one stays, so another
+  // Shift-click changes the second. With no commit selected, or on the selected one itself,
+  // it is a plain click.
+  compare(sha) {
+    const s = this.sel;
+    if (s?.kind !== "commit" || s.sha === sha || !this.index.has(sha)) this.pick({ kind: "commit", sha });
+    else this.pick({ kind: "commit", sha: s.sha, other: sha });
+  }
+
+  // The two commits compared, the older one first: { from, to }, or null with one selected.
+  // The older one is the lower row. The log is read with `--date-order`, which shows no
+  // commit before its children, so the lower row is never a child of the upper one: whichever
+  // was clicked first, the diff reads forward in time.
+  pair() {
+    const s = this.sel;
+    if (s?.kind !== "commit" || !s.other) return null;
+    const a = this.index.get(s.sha), b = this.index.get(s.other);
+    if (a === undefined || b === undefined || a === b) return null;
+    return { from: this.commits[Math.max(a, b)], to: this.commits[Math.min(a, b)] };
+  }
+
+  // Reads what the two commits compared differ by, once.
+  between() {
+    const p = this.pair();
+    if (p) this.load(p.to.sha, false, p.from.sha);
+  }
+
+  // Opens the first file of the comparison the menu asked for (`wanted`), now that its files
+  // are read. Not when something else was selected meanwhile.
+  first() {
+    const w = this.wanted, p = this.pair();
+    this.wanted = null;
+    if (!w || !p || w.key !== `${p.from.sha}..${p.to.sha}`) return;
+    const file = this.details.get(w.key)?.files?.[0];
+    if (file) this.show(file.path, null, w.tab);
+  }
+
+  // Whether a press on a commit adds it to the one selected: with Shift, or with the key that
+  // adds one item to a selection, Cmd on a Mac and Ctrl elsewhere (on a Mac a Ctrl-click is
+  // a right-click).
+  adds(m) {
+    return Boolean(m?.shift || (app()?.platform === "macos" ? m?.platform : m?.control));
+  }
+
+  // Scrolls the graph to a commit and leaves the selection as it is: for the two commits of
+  // a comparison, which can be far apart.
+  reveal(sha) {
+    const at = this.index.get(sha);
+    if (at === undefined) return;
+    if (this.view !== "graph") this.setView("graph");
+    this.scroll.scroll_to_item(at, "center");
+  }
+
   // Selects the commit a branch or a tag leads to. `graph`: and goes to it in the graph. A
   // click in the Refs view stays there: a second click must find the same row (it switches).
+  // There a commit that was not read is only not selected: nothing was asked to be shown.
   go(sha, graph) {
-    if (!this.index.has(sha)) { this.note = { error: `That commit is not among the ${this.commits.length} read: load more in the graph`, at: Date.now() }; return; }
+    if (!this.index.has(sha)) {
+      if (graph) this.note = { error: `That commit is not among the ${this.commits.length} read: load more in the graph`, at: Date.now() };
+      // The stash that was shown is not what was clicked: its files go, as for any other row.
+      else if (this.sel?.kind === "stash") this.unpick();
+      return;
+    }
     if (graph) this.setView("graph");
     this.pick({ kind: "commit", sha }, true);
   }
@@ -769,16 +909,33 @@ export default class GitPanel extends View {
 
   setView(view) {
     this.view = view;
+    this.hot = null;
     this.remember("view", view);
   }
 
   fold(name) {
-    this.folded[name] = !this.folded[name];
+    this.folded[name] = !isFolded(this.folded, name);
     this.remember("folded", JSON.stringify(this.folded));
   }
 
+  // The Refs view's filter, set from here: the field says nothing of a value it was given.
+  filter(text) {
+    this.query = text;
+    this.all = {};
+    if (this.find.value() !== text) this.find.set_value(text);
+  }
+
+  // Whether the lower half has been there long enough to be clicked on purpose. In the Refs
+  // view it comes in under the pointer when a stash is clicked low in the list: the second
+  // click of a double-click would land on it, on Apply at worst.
+  settled() { return Date.now() - (this.shifted ?? 0) > 500; }
+
   menu(m) {
     const all = { ...this.about(), tab: focused()?.tab, ...m };
+    if (m.kind === "work" || (m.kind === "file" && m.work)) {
+      const { staged, unstaged } = this.status;
+      all.untrackedOnly = !staged.length && unstaged.every((file) => file.mark === "U");
+    }
     if (this.root && any(all)) openOverlay({ mod: MOD, kind: "popup", width: m.kind === "repos" ? 360 : 268, height: height(all), props: { menu: all } });
   }
 
@@ -797,12 +954,16 @@ export default class GitPanel extends View {
   }
 
   // Shows a file's diff: of what is not committed (`group`: "staged" or "unstaged"), of a
-  // commit or of a stash.
-  show(path, group) {
-    const s = this.sel;
+  // commit, of a stash or between two commits.
+  // `tab`: only when that tab is still the focused one (a menu's choice, answered later).
+  show(path, group, tab) {
+    const s = this.sel, pair = this.pair();
     if (!s) return;
     let source;
-    if (s.kind === "work") source = { kind: "work" };
+    if (pair) {
+      const { from, to } = pair, apart = this.details.get(`${from.sha}..${to.sha}`)?.apart;
+      source = { kind: "compare", from: from.sha, to: to.sha, title: `${short(from.sha)} → ${short(to.sha)}`, sub: `${apart ? "Separate lines of history · " : ""}${from.subject} → ${to.subject}` };
+    } else if (s.kind === "work") source = { kind: "work" };
     else if (s.kind === "stash") {
       const stash = this.stashes.find((x) => x.sha === s.sha);
       source = { kind: "stash", sha: s.sha, title: stash?.subject ?? "Stash", sub: stash?.ref ?? "" };
@@ -811,11 +972,20 @@ export default class GitPanel extends View {
       if (!c) return;
       source = { kind: "commit", sha: c.sha, parent: c.parents[0] ?? null, title: c.subject, sub: `${short(c.sha)} · ${c.author} · ${git.when(c.time)}` };
     }
-    this.pane(DIFF, { root: this.root, source, path, group: group ?? null });
+    this.pane(DIFF, { root: this.root, source, path, group: group ?? null }, tab);
   }
 
   edit(path) {
     this.pane(EDITOR, { path: `${this.root}/${path}` });
+  }
+
+  // Shows the commits that changed a file, in the tab's diff pane. From a commit's file, or
+  // one of a comparison, that commit (the newer one) is the one shown first.
+  // `tab`: only when that tab is still the focused one (a menu's choice, answered later).
+  fileHistory(path, tab) {
+    const s = this.sel, pair = this.pair();
+    const at = pair ? pair.to.sha : s?.kind === "commit" ? s.sha : null;
+    this.pane(DIFF, { root: this.root, source: { kind: "history", path, ...(at ? { at } : {}) } }, tab);
   }
 
   // ---- drawing
@@ -882,9 +1052,10 @@ export default class GitPanel extends View {
     return el;
   }
 
-  graphRow(c, row, pills, t) {
+  // `end`: "from" or "to" on the two rows of a comparison.
+  graphRow(c, row, pills, t, end) {
     const work = c.sha === WORK;
-    const selected = work ? this.sel?.kind === "work" : this.sel?.kind === "commit" && this.sel.sha === c.sha;
+    const selected = work ? this.sel?.kind === "work" : this.sel?.kind === "commit" && (this.sel.sha === c.sha || this.sel.other === c.sha);
     const runState = this.hub?.runs?.[c.sha]?.state;
     // The virtual list can size rows from their content. Pin them to its viewport so the
     // subject and ref labels can shrink around the lanes and trailing marks.
@@ -901,6 +1072,8 @@ export default class GitPanel extends View {
       el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Uncommitted changes (${n})`));
     } else {
       el.child(div().flex_1().min_w(0).truncate().text_color(c.parents.length > 1 ? t.muted : t.foreground).child(c.subject));
+      // Which end of a comparison the row is: both are selected and look the same.
+      if (end) el.child(div().flex_none().text_size(10).text_color(t.accent).child(end));
       if (runState) el.child(div().flex_none().w(6).h(6).rounded(3).bg(checkColor(t, runState)));
       // The author, then the date in a column of its own width: the circles line up down
       // the list, whatever the dates are.
@@ -914,22 +1087,31 @@ export default class GitPanel extends View {
     // A previous list can ask for its rows while a checkout jump loads a shorter history.
     // Its count, keys and lane geometry must all come from the same read.
     const commits = this.commits, rows = this.rows, pills = this.pills, n = commits.length, root = this.root, on = this.on;
+    const pair = this.pair(), end = (sha) => (!pair ? null : sha === pair.from.sha ? "from" : sha === pair.to.sha ? "to" : null);
     if (!n) return div().flex_1().min_h(0).p(14).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No commits yet"));
     return v_flex().flex_1().min_h(0)
       // The wheel near the end reads the next page; the "Load more" row is there as well.
       .child(div().flex_1().min_h(0).relative()
         .on_scroll_wheel((_e, cx) => { if (this.nearEnd()) this.loadMore(cx); })
+        // A row's click says which row, not which keys were held: the press does, and it
+        // comes here first (a row stops nothing). Kept for the click that follows it.
+        .on_mouse_down("left", (e) => { this.adding = this.adds(e.modifiers); })
         .child(v_virtual_list("git-panel", n, ROW, (i) => commits[i].sha, (range) => {
           const out = [];
           for (let i = range.start; i < Math.min(n, range.end); i++) {
             const c = commits[i];
-            out.push(this.graphRow(c, rows[i], pills.get(c.sha) ?? [], t));
+            out.push(this.graphRow(c, rows[i], pills.get(c.sha) ?? [], t, end(c.sha)));
           }
           return out;
         }).track_scroll(this.scroll).size_full()
           .on_item_click((sha, cx) => {
+            const adding = this.adding;
+            this.adding = false;
             if (root !== this.root || on !== this.on || !this.index.has(sha) && sha !== WORK) return;
-            this.pick(sha === WORK ? { kind: "work" } : { kind: "commit", sha }); cx.notify();
+            if (sha === WORK) this.pick({ kind: "work" });
+            else if (adding) this.compare(sha);
+            else this.pick({ kind: "commit", sha });
+            cx.notify();
           })
           .on_item_secondary_click((sha) => {
             if (root !== this.root || on !== this.on) return;
@@ -937,7 +1119,9 @@ export default class GitPanel extends View {
             const c = this.commits[this.index.get(sha)];
             if (c) {
               const branches = (pills.get(sha) ?? []).filter(branchPill).map((p) => p.name);
-              this.menu({ kind: "commit", sha, subject: c.subject, branches, run: this.hub?.runs?.[sha] ?? null });
+              // The commit selected, when it is another one: the menu offers to compare the two.
+              const selected = this.sel?.kind === "commit" && this.sel.sha !== sha && this.index.has(this.sel.sha) ? this.sel.sha : null;
+              this.menu({ kind: "commit", sha, subject: c.subject, branches, selected, run: this.hub?.runs?.[sha] ?? null });
             }
           }))
         .child(Scrollbar.vertical("git-panel").viewport_from_layout().absolute().inset_0()))
@@ -952,7 +1136,7 @@ export default class GitPanel extends View {
     return h_flex().id(id).flex_none().h(24).px(o.label ? 6 : 5).gap(3).items_center().rounded(6).text_size(11).text_color(off ? t.dim : t.muted).tooltip(tip)
       .when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
       // A button in a row: the click is not the row's too.
-      .on_click((_e, cx) => { cx.stop_propagation(); if (!off) act(cx); cx.notify(); })
+      .on_click((_e, cx) => { cx.stop_propagation(); if (!off && this.settled()) act(cx); cx.notify(); })
       .child(o.spin ? svg(CHROME("spinner")).size(13).flex_none().spin(900) : svg(icon).size(13).flex_none())
       .when(Boolean(o.label), (e) => e.child(div().child(o.label)));
   }
@@ -966,10 +1150,11 @@ export default class GitPanel extends View {
     const tab = (view, label) => div().id(`git-view-${view}`).px(9).h(22).flex().items_center().rounded(6).text_size(11.5).cursor_pointer()
       .when(this.view === view, (e) => e.bg(t.selected).text_color(t.foreground)).when(this.view !== view, (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
       .on_click((_e, cx) => { this.setView(view); cx.notify(); }).child(label);
-    return v_flex().flex_none().border_b(1).border_color(t.border)
-      .child(h_flex().id("git-head").h(42).px(14).gap(6).items_center()
+    const bare = this.bare;
+    return v_flex().flex_none().when(!bare, (e) => e.border_b(1).border_color(t.border))
+      .child(h_flex().id("git-head").h(bare ? 32 : 42).px(14).gap(6).items_center()
         .on_mouse_down("right", () => this.menu({ kind: "repo", name }))
-        .child(div().font_semibold().child("Git Panel"))
+        .child((bare ? div().font_medium() : div().font_semibold()).child("Git Panel"))
         .child(many
           ? h_flex().id("git-repo").flex_shrink(1).min_w(0).h(24).px(6).gap(3).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer().tooltip(`${repos.length} repositories here: choose which one to show`)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -1016,25 +1201,40 @@ export default class GitPanel extends View {
       .when(Boolean(st?.behind), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`↓${st.behind}`)));
   }
 
-  // A foldable heading of the Refs view.
-  section(t, name, label, count) {
-    const open = !this.folded[name];
-    return h_flex().id(`git-sec-${name}`).h(26).px(8).gap(5).items_center().rounded(6).cursor_pointer().text_size(11).text_color(t.dim).hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { this.fold(name); cx.notify(); })
-      .child(svg(CHROME(open ? "chevron-down" : "chevron-right")).size(11).flex_none())
-      .child(div().child(label.toUpperCase()))
-      .child(div().child(String(count)));
+  // A heading of the Refs view: a line above every one but the first, then what the section
+  // is and how many it has. A click folds it, but not while a filter holds every section open.
+  section(t, s, first, filtering) {
+    const count = s.count === s.total ? String(s.total) : `${s.count} of ${s.total}`;
+    const head = h_flex().id(`git-sec-${s.name}`).h(ROW).pl(8).pr(2).gap(6).items_center().rounded(6).text_size(11).text_color(t.muted)
+      .when(!filtering, (e) => e.cursor_pointer().hover((x) => x.text_color(t.foreground)).on_click((_e, cx) => { this.fold(s.name); cx.notify(); }))
+      .child(svg(CHROME(s.open ? "chevron-down" : "chevron-right")).size(11).flex_none().text_color(t.dim))
+      .child(div().flex_none().font_medium().child(s.label.toUpperCase()))
+      // A remote's name as it is written: names differ by their case.
+      .when(Boolean(s.title), (e) => e.child(div().flex_shrink(1).min_w(0).truncate().text_size(11.5).child(s.title)))
+      .child(div().flex_none().text_color(t.dim).child(count))
+      .child(div().flex_1());
+    if (s.kind === "heads" && this.status.oid) {
+      head.child(this.button(t, "git-new-branch", CHROME("plus"), "New branch from the current commit…", () => this.name({ what: "branch", at: this.status.oid, go: true })));
+    }
+    return v_flex().flex_none().when(!first, (e) => e.mt(6).pt(6).border_t(1).border_color(t.border)).child(head);
   }
 
-  // One line of the Refs view: an icon, a name, and what is said after it.
+  // One line of the Refs view: an icon, a name, what is said of it in a dimmer hand, and its
+  // marks. `o.keep` stays while the pointer is on the row; `o.after` gives way to `o.acts()`,
+  // the row's buttons. `flex_none()`: a row that clips its text has no least height, and
+  // without it a long list was squeezed into the room there was, with nothing to scroll.
   line(t, id, o) {
-    return h_flex().id(id).w_full().min_w(0).overflow_hidden().h(26).px(8).pl(o.indent ? 24 : 8).gap(7).items_center().rounded(6).cursor_pointer()
+    const hot = this.hot === id && Boolean(o.acts);
+    return h_flex().id(id).flex_none().w_full().min_w(0).overflow_hidden().h(ROW).pl(27).pr(hot ? 2 : 8).gap(7).items_center().rounded(6).cursor_pointer()
       .when(Boolean(o.selected), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((e, cx) => { (e.click_count > 1 && o.twice ? o.twice : o.click)?.(cx); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
+      .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
       .child(svg(o.icon).size(12).flex_none().text_color(o.tint ?? t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_color(o.strong ? t.foreground : t.muted).when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
-      .children(o.after ?? []);
+      .child(div().flex_shrink(1).min_w(0).truncate().when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(o.sub?.(hot) ?? ""))
+      .children(o.keep ?? [])
+      .children(hot ? o.acts() : o.after ?? []);
   }
 
   // A pull request's number, with the state of its checks.
@@ -1048,63 +1248,121 @@ export default class GitPanel extends View {
       .when(Boolean(pr.checks), (e) => e.child(div().w(6).h(6).rounded(3).bg(checkColor(t, pr.checks))));
   }
 
+  // The Refs view's filter: it stays above the list, which scrolls under it.
+  finder(t) {
+    return h_flex().flex_none().px(12).pt(this.bare ? 0 : 8).pb(6)
+      .child(h_flex().id("git-find").flex_1().min_w(0).h(28).pl(8).pr(2).gap(6).items_center().rounded(8).border_1().border_color(this.finding ? t.accent : t.border).cursor_text()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(svg(CHROME("search")).size(13).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).child(Input.new(this.find).w_full().text_size(12).text_color(t.foreground)))
+        .when(Boolean(this.query), (e) => e.child(this.button(t, "git-find-clear", CHROME("x"), "Clear the filter", () => this.filter("")))));
+  }
+
+  // The dialog that names a new branch or tag (naming.js).
+  name(n) {
+    openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { root: this.root, on: this.on, ...n } } });
+  }
+
   refs(t) {
-    const small = (text, color) => div().flex_none().text_size(10.5).text_color(color ?? t.dim).child(text);
+    const st = this.status, filtering = Boolean(this.query.trim());
+    const list = sections(
+      { heads: this.heads, remotes: this.remotes, remoteNames: this.remoteNames, tags: this.tags, stashes: this.stashes, branch: st.branch, head: st.oid, merged: this.merged },
+      { query: this.query, folded: this.folded, all: this.all });
+    const zoom = Number(settings()?.zoom) || 1, wide = (this.size?.width ?? 0) / zoom;
+    const small = (text, color, tip) => { const el = div().flex_none().text_size(10.5).text_color(color ?? t.dim).child(text); return tip ? el.tooltip(tip) : el; };
+    // The date in a column of its own width, as in the graph: the marks before it line up.
+    const ago = (time) => div().flex_none().min_w(AGO).flex().justify_end().text_size(10.5).text_color(t.dim).child(git.ago(time));
+    // What is said after a name is left out where only a few letters of it would fit: with the
+    // row's marks, and with its buttons while the pointer is on it. Widths are guessed from
+    // the number of letters: `marks` is the text of what follows, `kept` of what stays.
+    const width = (texts) => texts.reduce((n, m) => n + m.length * 5.6 + 7, 0);
+    const sub = (text, name, marks = [], kept = []) => (hot) => {
+      const room = wide - 80 - name.length * 6.8 - width(kept) - (hot ? ACTS : AGO + width(marks));
+      // A short one is said whole or not at all; of a long one, a good part or nothing.
+      return text && room >= Math.min(100, text.length * 5.8 + 4) ? text : "";
+    };
+    const selected = (sha) => this.sel?.kind === "commit" && (this.sel.sha === sha || this.sel.other === sha);
+    const more = (id, menu) => this.button(t, `${id}-more`, ICON("more"), "More actions", () => menu());
     const out = [];
-    const selected = (sha) => this.sel?.kind === "commit" && this.sel.sha === sha;
-    out.push(this.section(t, "heads", "Branches", this.heads.length));
-    if (!this.folded.heads) for (const h of this.heads) {
-      const current = h.name === this.status.branch, pr = this.pullOf(h);
-      const after = [];
-      if (pr) after.push(this.pr(t, pr));
-      if (h.gone) after.push(missingUpstreamBadge(t, h));
-      if (h.ahead) after.push(small(`↑${h.ahead}`, t.muted));
-      if (h.behind) after.push(small(`↓${h.behind}`, t.muted));
-      after.push(small(git.ago(h.time)));
-      out.push(this.line(t, `git-h-${h.name}`, {
-        icon: CHROME(current ? "check" : "git-branch"), tint: current ? t.accent : null, name: h.name, strong: current, selected: selected(h.sha), after,
-        click: () => this.go(h.sha),
-        twice: current ? null : (cx) => this.ask({ op: "switch", branch: h.name, expect: { refs: [[`refs/heads/${h.name}`, h.sha]] } }, cx),
-        menu: () => this.menu({ kind: "branch", ...h, pr: pr ?? null }),
-      }));
-    }
-    for (const remote of this.remoteNames) {
-      const list = this.remotes.filter((r) => r.remote === remote), name = `remote:${remote}`;
-      out.push(this.section(t, name, remote, list.length));
-      if (!this.folded[name]) for (const r of list) out.push(this.line(t, `git-r-${r.name}`, {
-        icon: ICON("remote"), name: r.branch, selected: selected(r.sha), after: [small(git.ago(r.time))],
-        click: () => this.go(r.sha),
-        menu: () => this.menu({ kind: "remote", name: r.name, sha: r.sha, remote: r.remote, short: r.branch, local: this.heads.some((h) => h.name === r.branch) }),
-      }));
-    }
-    out.push(this.section(t, "tags", "Tags", this.tags.length));
-    if (!this.folded.tags) {
-      const shown = this.allTags ? this.tags : this.tags.slice(0, 50);
-      for (const tag of shown) {
-        const release = this.hub?.releases?.[tag.name];
-        const after = [];
-        if (release) after.push(small(release.draft ? "draft" : release.pre ? "pre-release" : release.latest ? "latest release" : "release", release.latest ? t.ansi2 : t.muted));
-        after.push(small(git.ago(tag.time)));
-        out.push(this.line(t, `git-t-${tag.name}`, {
-          icon: ICON("tag"), name: tag.name, selected: selected(tag.sha), after,
-          click: () => this.go(tag.sha),
-          menu: () => this.menu({ kind: "tag", name: tag.name, sha: tag.sha, release: release ?? null }),
-        }));
+    list.forEach((s, i) => {
+      out.push(this.section(t, s, i === 0, filtering));
+      for (const row of s.rows) {
+        const id = `git-${row.key}`;
+        if (s.kind === "heads") {
+          const h = row.item, pr = this.pullOf(h), tip = [[`refs/heads/${h.name}`, h.sha]];
+          const marks = [], after = [];
+          const mark = (text, el) => { marks.push(text); after.push(el); };
+          if (row.merged) mark("merged", small("merged", t.dim, `Its commits are all in ${st.branch ?? "the commit checked out"}`));
+          if (h.gone) mark("Upstream missing", missingUpstreamBadge(t, h));
+          else if (!h.upstream && !row.merged) mark("local", small("local", t.dim, "It has no upstream branch"));
+          if (h.ahead) mark(`↑${h.ahead}`, small(`↑${h.ahead}`, t.muted));
+          if (h.behind) mark(`↓${h.behind}`, small(`↓${h.behind}`, t.muted));
+          after.push(ago(h.time));
+          const menu = () => this.menu({ kind: "branch", ...h, pr: pr ?? null });
+          const to = (cx) => this.ask({ op: "switch", branch: h.name, expect: { refs: tip } }, cx);
+          out.push(this.line(t, id, {
+            icon: CHROME(row.current ? "check" : "git-branch"), tint: row.current ? t.accent : null, name: h.name, strong: row.current, selected: selected(h.sha),
+            sub: sub(h.subject, h.name, marks, pr ? [`#${pr.number} `] : []), keep: pr ? [this.pr(t, pr)] : [], after,
+            click: () => this.go(h.sha), twice: row.current ? null : to, menu,
+            acts: () => [
+              ...(row.current ? [] : [h.checkedOut
+                ? this.button(t, `${id}-open`, ICON("open"), "Go to the checkout that has it open", (cx) => this.ask({ op: "open-checkout", branch: h.name }, cx), { label: "Go to" })
+                : this.button(t, `${id}-switch`, CHROME("check"), `Switch to ${h.name}`, to, { label: "Switch" })]),
+              more(id, menu)],
+          }));
+        } else if (s.kind === "remote") {
+          const r = row.item;
+          const menu = () => this.menu({ kind: "remote", name: r.name, sha: r.sha, remote: r.remote, short: r.branch, local: row.local });
+          out.push(this.line(t, id, {
+            icon: ICON("remote"), name: r.branch, selected: selected(r.sha), sub: sub(r.subject, r.branch), after: [ago(r.time)],
+            click: () => this.go(r.sha), menu,
+            acts: () => {
+              // As the branch picker switches to one (`pickBranch()`): to the local branch that
+              // tracks this very ref, or to a new one; a local branch of that name tracking
+              // something else is said, not switched to. Checked against the tip that was shown.
+              const ref = `refs/remotes/${r.name}`;
+              const tracking = this.heads.find((h) => h.upstream === r.name && h.name === r.branch) ?? this.heads.find((h) => h.upstream === r.name);
+              const to = (cx) => this.ask({ op: "pick-branch", row: { ...r, ref, remote: true }, expect: { branch: st.branch, refs: [[ref, r.sha]] } }, cx);
+              // Its local branch is the one checked out: there is nowhere to switch to.
+              return [...(tracking && tracking.name === st.branch ? [] : [this.button(t, `${id}-switch`, CHROME("check"), tracking ? `Switch to ${tracking.name}` : `Switch to it as ${r.branch}`, to, { label: "Switch" })]), more(id, menu)];
+            },
+          }));
+        } else if (s.kind === "tags") {
+          const tag = row.item, release = this.hub?.releases?.[tag.name];
+          const after = [];
+          if (release) after.push(small(release.draft ? "draft" : release.pre ? "pre-release" : release.latest ? "latest release" : "release", release.latest ? t.ansi2 : t.muted));
+          after.push(ago(tag.time));
+          const menu = () => this.menu({ kind: "tag", name: tag.name, sha: tag.sha, release: release ?? null });
+          out.push(this.line(t, id, {
+            icon: ICON("tag"), name: tag.name, selected: selected(tag.sha), after,
+            click: () => this.go(tag.sha), menu,
+            acts: () => [this.button(t, `${id}-show`, ICON("graph"), "Show in Graph", () => this.go(tag.sha, true)), more(id, menu)],
+          }));
+        } else {
+          const x = row.item, same = { refs: [[x.ref, x.sha]] }, on = this.sel?.kind === "stash" && this.sel.sha === x.sha;
+          const menu = () => this.menu({ kind: "stash", ref: x.ref, sha: x.sha, subject: x.subject });
+          out.push(this.line(t, id, {
+            icon: ICON("stash"), name: row.text || x.ref, selected: on, sub: sub(row.note, row.text || x.ref), after: [ago(x.time)],
+            // Its files are in the lower half, which is there only for a stash: a second click
+            // puts it away again.
+            click: () => { if (on) this.unpick(); else { this.shifted = Date.now(); this.pick({ kind: "stash", sha: x.sha }); } },
+            twice: () => {}, menu,
+            acts: () => [this.button(t, `${id}-apply`, ICON("down"), "Apply, and keep the stash", (cx) => this.ask({ op: "stash-apply", ref: x.ref, expect: same }, cx), { label: "Apply" }), more(id, menu)],
+          }));
+        }
       }
-      if (shown.length < this.tags.length) out.push(div().id("git-all-tags").h(24).px(27).flex().items_center().text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => { this.allTags = true; cx.notify(); }).child(`Show all ${this.tags.length}`));
-    }
-    out.push(this.section(t, "stashes", "Stashes", this.stashes.length));
-    if (!this.folded.stashes) for (const s of this.stashes) out.push(this.line(t, `git-s-${s.sha}`, {
-      icon: ICON("stash"), name: s.subject || s.ref, selected: this.sel?.kind === "stash" && this.sel.sha === s.sha, after: [small(git.ago(s.time))],
-      click: () => this.pick({ kind: "stash", sha: s.sha }),
-      menu: () => this.menu({ kind: "stash", ref: s.ref, sha: s.sha, subject: s.subject }),
-    }));
+      if (s.more) out.push(div().id(`git-all-${s.name}`).flex_none().h(24).pl(46).flex().items_center().text_size(11).text_color(t.dim).cursor_pointer().hover((x) => x.text_color(t.foreground))
+        .on_click((_e, cx) => { this.all[s.name] = true; cx.notify(); }).child(`Show all ${s.count}`));
+    });
+    if (!list.length) out.push(div().flex_none().px(8).py(10).text_size(12).text_color(t.dim)
+      .child(filtering ? `No branch, tag or stash matches “${this.query.trim()}”` : this.loading ? "Reading the repository…" : "No branches yet"));
     // The mouse's back button goes back to the graph.
-    return div().id("git-refs-view").flex_1().min_h(0).relative()
+    return v_flex().id("git-refs-view").flex_1().min_h(0)
       .on_mouse_down("back", (_e, cx) => { this.setView("graph"); cx.notify(); })
-      .child(v_flex().id("git-refs").absolute().inset_0().overflow_y_scroll().p(6).children(out))
-      .child(Scrollbar.vertical("git-refs").absolute().inset_0());
+      .child(this.finder(t))
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("git-refs").absolute().inset_0().overflow_y_scroll().px(6).pb(6).children(out))
+        .child(Scrollbar.vertical("git-refs").absolute().inset_0()));
   }
 
   // One file of a list in the detail: its mark, its name, its folder, and how much changed.
@@ -1112,7 +1370,7 @@ export default class GitPanel extends View {
   file(t, id, f, o) {
     const hot = this.hot === id, dir = parent(f.path);
     return h_flex().id(id).h(25).flex_none().px(8).gap(7).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { o.click(); cx.notify(); })
+      .on_click((_e, cx) => { if (this.settled()) o.click(); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
       .child(div().w(10).flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
@@ -1172,8 +1430,8 @@ export default class GitPanel extends View {
         // The message, and at its right the button that has it written.
         .child(h_flex().id("git-message").flex_1().min_w(0).min_h(32).pl(10).pr(3).py(3).gap(4).items_start().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          // Cmd+Enter, should the field pass it on instead of saying "submit".
-          .on_key_down((e, cx) => { if (e.key === "enter" && e.modifiers?.platform) { this.commit(cx); cx.stop_propagation(); cx.notify(); } })
+          // Cmd+Enter (Ctrl+Enter on Windows and Linux), should the field pass it on instead of saying "submit".
+          .on_key_down((e, cx) => { if (e.key === "enter" && (app()?.platform === "macos" ? e.modifiers?.platform : e.modifiers?.control)) { this.commit(cx); cx.stop_propagation(); cx.notify(); } })
           .child(div().flex_1().min_w(0).py(3).child(Textarea.new(this.input).w_full().text_size(12).text_color(t.foreground)))
           // The sparkle, and the glyph of who writes: Claude's in its orange, Codex's in the text color.
           .child(h_flex().id("git-write").flex_none().h(24).px(5).gap(3).items_center().justify_center().rounded(6).text_color(this.writing ? t.accent : total ? t.muted : t.dim)
@@ -1222,13 +1480,19 @@ export default class GitPanel extends View {
       const stash = this.stashes.find((x) => x.sha === s.sha);
       if (!stash) return div();
       const same = { refs: [[stash.ref, stash.sha]] };
+      // In the Refs view the lower half is there for the stash only, so it can be put away.
+      const put = this.view === "refs";
       return this.changed(t, s.sha, () => v_flex().px(8).pt(4).pb(6).gap(6)
-        .child(div().text_color(t.foreground).child(stash.subject || stash.ref))
+        .child(h_flex().gap(6).items_start()
+          .child(div().flex_1().min_w(0).text_color(t.foreground).child(stash.subject || stash.ref))
+          .when(put, (e) => e.child(this.button(t, "git-stash-close", CHROME("x"), "Close", () => this.unpick()))))
         .child(h_flex().gap(4).items_center().text_size(11).text_color(t.dim)
           .child(div().flex_1().child(`${stash.ref} · ${git.when(stash.time)}`))
           .child(this.button(t, "git-stash-apply", ICON("down"), "Apply, and keep the stash", (cx) => this.ask({ op: "stash-apply", ref: stash.ref, expect: same }, cx), { label: "Apply" }))
           .child(this.button(t, "git-stash-pop", ICON("down"), "Apply, and drop the stash", (cx) => this.ask({ op: "stash-pop", ref: stash.ref, expect: same }, cx), { label: "Pop" }))));
     }
+    const pair = this.pair();
+    if (pair) return this.changed(t, `${pair.from.sha}..${pair.to.sha}`, (d) => this.compared(t, pair, d));
     const c = this.commits[this.index.get(s.sha)];
     if (!c) return div();
     const runInfo = this.hub?.runs?.[c.sha];
@@ -1248,6 +1512,25 @@ export default class GitPanel extends View {
             .child(div().font_family(settings().font_family ?? "JetBrains Mono").child(short(c.sha)))
             .child(svg(ICON("copy")).size(10))));
     });
+  }
+
+  // Above the files two commits differ by: the two of them, the older one first. A click on
+  // one scrolls the graph to its row. `d`: what was read of them.
+  compared(t, pair, d) {
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const end = (label, c) => h_flex().id(`git-end-${label}`).h(20).mx(-4).px(4).gap(6).items_center().rounded(5).text_size(11.5).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).tooltip("Show in the graph")
+      .on_click((_e, cx) => { this.reveal(c.sha); cx.notify(); })
+      .child(div().flex_none().w(28).text_size(10).text_color(t.accent).child(label))
+      .child(div().flex_none().text_size(11).text_color(t.dim).font_family(mono).child(short(c.sha)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(c.subject))
+      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(git.ago(c.time)));
+    return v_flex().px(8).pt(4).pb(6).gap(5)
+      .child(div().text_color(t.foreground).font_medium().child("Changes between two commits"))
+      .child(v_flex().gap(1).child(end("from", pair.from)).child(end("to", pair.to)))
+      // Not one after the other: the diff is of one commit's files with the other's.
+      .when(Boolean(d?.apart), (e) => e.child(div().text_size(11).text_color(t.muted)
+        .child("Separate lines of history: what only the first commit has shows as removed.")));
   }
 
   // The lower half's height, from `split`: before it was ever dragged, 42% of the panel
@@ -1309,11 +1592,21 @@ export default class GitPanel extends View {
     // The size comes in the window's pixels: at a zoom, more of them than the panel's own.
     const zoom = Number(settings()?.zoom) || 1, tall = (this.size?.height ?? 700) / zoom;
     const lower = this.lower(tall);
-    const el = v_flex().id("git-panel").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(12.5)
+    // Bare in the sheet, as Herdr's own Changes: no frame of its own, a 32 px header with no
+    // line. A window (`props().overlay`, a pinned folder) is never in the sheet; `props().bare`
+    // says so outright.
+    const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && !this.pin && inSheet());
+    const el = v_flex().id("git-panel").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
+      .when(!bare, (e) => e.rounded(10).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
+        // In the filter, Escape empties it, and with nothing in it gives the keyboard back.
+        else if (e.key === "escape" && this.finding) {
+          if (this.query) this.filter(""); else { this.finding = false; this.handle.focus(); }
+          cx.stop_propagation(); cx.notify();
+        }
       })
       .when(Boolean(this.dragging), (e) => e
         .on_window_mouse_move((m, cx) => this.drag(m, zoom, tall, cx))
@@ -1322,9 +1615,12 @@ export default class GitPanel extends View {
     if (!this.root) el.child(div().p(14).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No folder")));
     else el
       .child(this.view === "refs" ? this.refs(t) : this.graph(t))
-      .child(div().flex_none().relative().h(lower).border_t(1).border_color(this.dragging ? t.accent : t.border)
-        .child(this.detail(t))
-        .child(this.splitter(t, lower)));
+      // Under the Refs list only for a stash, whose files the list can't show: a branch's
+      // row says what its commit is, and the list has the panel's height for itself.
+      .when(this.view !== "refs" || this.sel?.kind === "stash", (e) => e
+        .child(div().flex_none().relative().h(lower).border_t(1).border_color(this.dragging ? t.accent : t.border)
+          .child(this.detail(t))
+          .child(this.splitter(t, lower))));
     const tasks = this.tasks;
     this.tasks = [];
     for (const body of tasks) this.after(cx, body);
