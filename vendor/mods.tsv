@@ -1,0 +1,8 @@
+# mod	repo	path in repo
+git-panel	stefanoginella/herdr-powertools	packages/git-panel/mods/git-panel
+git-diff	stefanoginella/herdr-powertools	packages/git-diff/mods/git-diff
+file-editor	stefanoginella/herdr-powertools	packages/file-editor/mods/file-editor
+editor-links	stefanoginella/herdr-powertools	packages/file-editor/mods/editor-links
+filetree	cybertron288/herdr-mods	filetree/mods/filetree
+file-icons	cybertron288/herdr-mods	filetree/mods/file-icons
+tourist	CodeyPacker/herdr-mods	tourist/mods/tourist
