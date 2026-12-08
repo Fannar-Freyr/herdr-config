@@ -81,7 +81,7 @@ export default class BranchPicker {
   }
 
   render(cx) {
-    if (bound !== JSON.stringify(keys())) cx.spawn(async (cx) => { await null; bind(cx); });
+    if (bound !== JSON.stringify(keys())) cx.spawn(async (cx) => { await cx.sleep(0); bind(cx); });
     const t = theme(), rows = this.matches, selected = this.at;
     const active = rows[selected];
     const action = this.review ? "compare" : active?.checkedOut && !active.current ? "go to checkout" : "switch";

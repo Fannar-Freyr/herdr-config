@@ -19,6 +19,7 @@
 //   { op: "stash-apply", ref }   { op: "stash-pop", ref }   { op: "stash-drop", ref }
 //   { op: "stage", paths }  { op: "unstage", paths }     paths under root; none: everything
 //   { op: "discard", path }                      the file's changes, staged ones too, kept as a stash
+//   { op: "discard-all", includeUntracked }      both tracked groups, optionally untracked, kept as one stash
 //   { op: "commit", message, all }               all: stage everything first
 //   { op: "copy", text }   { op: "url", url }   { op: "edit", path }   { op: "show", sha }
 //   { op: "failure", run }                        opens the failed run's read-only inspector
@@ -32,9 +33,10 @@
 // run: then the request is refused and nothing is touched.
 
 import { exec, shared, setShared, home } from "herdr";
-import { READ } from "./git.js";
-import { guard } from "./git-guard.js";
-export { probe } from "./git-guard.js";
+import { READ, parseStatus } from "./git.js";
+import { guard, probe } from "./git-guard.js";
+import { sh } from "./sh.js";
+export { probe };
 
 const KEY = "git-panel.request";
 // A request older than this was left by a window that closed before taking it.
@@ -64,14 +66,21 @@ export function take(mine) {
 // uploaded files (`uploads`: half a million of them in one WordPress site here, five seconds
 // to walk). The script has no values in it: the folder and the depth are its arguments.
 const BELOW = 'find "$1" -maxdepth "$2" \\( -name node_modules -o -name .venv -o -name venv -o -name target -o -name vendor -o -name uploads -o -name Library -o -name .cache -o -name .Trash \\) -prune -o -name .git -print -prune 2>/dev/null | head -n 80';
-// A folder that is not searched: a home folder, or the top of the disk, is too much to read.
-const tooWide = (dir) => dir === "/" || dir === home() || /^\/(Users|home)\/[^/]+\/?$/.test(dir) || dir === "/root";
+// A folder that is not searched: a home folder, or the top of a disk, is too much to read.
+// On Windows that is a drive (`C:`), `C:/Users/<name>` or a share (`//server/share`). Compared
+// with `/` between the parts, no `/` at the end, in lower case.
+const plain = (p) => p.replace(/\\/g, "/").replace(/(.)\/+$/, "$1").toLowerCase();
+const tooWide = (dir) => {
+  const d = plain(dir);
+  return d === "/" || d === "/root" || d === plain(home() ?? "") || /^\/(users|home)\/[^/]+$/.test(d)
+    || /^[a-z]:(\/users\/[^/]+)?$/.test(d) || /^\/\/[^/]+(\/[^/]+)?$/.test(d);
+};
 
 // The repositories inside `dir` (not `dir` itself), as their top folders, sorted.
 export async function below(dir, on, depth) {
   if (tooWide(dir)) return [];
   try {
-    const r = await exec("sh", ["-c", BELOW, "git-panel", dir, String(depth)], { on, timeout: 10000 });
+    const r = await sh(["-c", BELOW, "git-panel", dir, String(depth)], { on, timeout: 10000 });
     return r.stdout.split("\n").filter((l) => l.endsWith("/.git")).map((l) => l.slice(0, -5)).filter((d) => d && d !== dir).sort();
   } catch { return []; }
 }
@@ -116,6 +125,26 @@ function complaint(r, fallback) {
   return said ? said.replace(/^(fatal|error): /, "") : fallback;
 }
 
+// Stash restores deleted tracked paths. Git can overwrite an untracked or ignored
+// replacement at the same path (or with a file/directory collision). An included
+// replacement can also collide with the tracked copy when recovering the stash.
+function discardCollision(deleted, entries, ignoreCase) {
+  const normalize = (path) => ignoreCase ? path.toLowerCase() : path;
+  const tracked = new Set(deleted.map(normalize)), parents = new Set();
+  for (const path of tracked) {
+    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) parents.add(path.slice(0, slash));
+  }
+  for (const entry of entries.split("\0")) {
+    if (!entry.startsWith("? ") && !entry.startsWith("! ")) continue;
+    const name = entry.slice(2).replace(/\/$/, ""), path = normalize(name);
+    if (tracked.has(path) || parents.has(path)) return name;
+    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+      if (tracked.has(path.slice(0, slash))) return name;
+    }
+  }
+  return null;
+}
+
 // Runs a request. Resolves with { error }, or with {} or { note } (something to say).
 export async function perform(r) {
   const at = { cwd: r.root, on: r.on };
@@ -123,6 +152,9 @@ export async function perform(r) {
   // A path is that file and no other: without this git reads `*`, `[` and a first `:` in a
   // name as a pattern, and "x*" would be every file that starts with x.
   const write = (args) => exec("git", ["--literal-pathspecs", ...args], { ...at, timeout: LONG });
+  // Whole-worktree stashes have no path arguments. With --literal-pathspecs, Git can
+  // save untracked files but leave them in the worktree when it cleans up.
+  const stash = (args) => exec("git", ["stash", "push", ...args], { ...at, timeout: LONG });
   // A prompt for a password would wait for ever: nobody is there to answer it.
   const net = (args) => exec("env", ["GIT_TERMINAL_PROMPT=0", "git", ...args], { ...at, timeout: LONG });
   const done = (result, fallback, note) => (result.code === 0 ? (note ? { note } : {}) : { error: complaint(result, fallback) });
@@ -147,7 +179,7 @@ export async function perform(r) {
       case "tag": return done(await write(["tag", "--", r.name, r.at]), "The tag could not be made");
       case "tag-delete": return done(await write(["tag", "-d", "--", r.name]), "The tag could not be deleted");
       case "tag-push": return done(await net(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`]), "The push failed");
-      case "stash": return done(await write(["stash", "push", "--include-untracked", ...(r.message ? ["-m", r.message] : [])]), "Nothing could be stashed");
+      case "stash": return done(await stash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])]), "Nothing could be stashed");
       case "stash-apply": return done(await write(["stash", "apply", r.ref]), "The stash could not be applied");
       case "stash-pop": return done(await write(["stash", "pop", r.ref]), "The stash could not be applied");
       case "stash-drop": return done(await write(["stash", "drop", r.ref]), "The stash could not be dropped");
@@ -161,6 +193,26 @@ export async function perform(r) {
         // again over the staged part without a conflict.
         const result = await write(["stash", "push", "--include-untracked", "-m", `Discarded: ${r.path}`, "--", r.path]);
         return done(result, "It could not be discarded", "Kept as a stash");
+      }
+      case "discard-all": {
+        const untracked = r.includeUntracked === true;
+        const statusArgs = ["status", "--porcelain=v2", "-z", "--no-renames"];
+        const status = await git([...statusArgs, untracked ? "--untracked-files=normal" : "--untracked-files=no"]);
+        if (status.code !== 0) return { error: complaint(status, "The changes could not be checked") };
+        if (!status.stdout) return { note: "No changes to discard" };
+        const { staged, unstaged } = parseStatus(status.stdout);
+        const deleted = [...staged, ...unstaged].filter((file) => file.mark === "D").map((file) => file.path);
+        if (deleted.length) {
+          const [current, caseSetting] = await Promise.all([
+            git([...statusArgs, "--untracked-files=normal", "--ignored=matching"]),
+            git(["config", "--type=bool", "--get", "core.ignoreCase"]),
+          ]);
+          if (current.code !== 0) return { error: complaint(current, "Untracked and ignored files could not be checked") };
+          const collision = discardCollision(deleted, current.stdout, caseSetting.stdout.trim() === "true");
+          if (collision) return { error: `Restoring a tracked file would overwrite “${collision}”. Move it out of the way first.` };
+        }
+        const result = await stash([...(untracked ? ["--include-untracked"] : []), "-m", "Discarded: all changes"]);
+        return done(result, "The changes could not be discarded", "Kept as a stash");
       }
       case "commit": {
         if (r.all) {
