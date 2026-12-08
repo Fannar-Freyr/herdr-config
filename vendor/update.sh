@@ -16,6 +16,7 @@ line=$(awk -F'\t' -v m="$mod" '$1 == m' "$root/vendor/mods.tsv")
 [ -n "$line" ] || { echo "unknown mod: $mod (see vendor/mods.tsv)" >&2; exit 1; }
 repo=$(cut -f2 <<<"$line"); path=$(cut -f3 <<<"$line")
 branch=upstream-$mod
+! git -C "$root" rev-parse -q --verify MERGE_HEAD >/dev/null || { echo "a merge is in progress; finish or abort it first" >&2; exit 1; }
 
 tmp=$(mktemp -d); trap 'git -C "$root" worktree remove --force "$tmp/wt" 2>/dev/null; rm -rf "$tmp"' EXIT
 git clone -q "https://github.com/$repo" "$tmp/src"
@@ -41,7 +42,7 @@ if git -C "$tmp/wt" diff --cached --quiet && git -C "$tmp/wt" rev-parse -q --ver
   exit 0
 fi
 git -C "$tmp/wt" commit -q -m "Upstream $mod: $repo@$commit ($path)"
-git -C "$root" push -q origin "$branch"
+git -C "$root" push -q origin "$branch" 2>&1 | grep -v "^remote:" || true
 
 if [ -n "$adopt" ]; then
   git -C "$root" merge -q -s ours --allow-unrelated-histories --no-edit \

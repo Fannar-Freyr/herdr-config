@@ -223,3 +223,19 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
   worktrees live in `~/.local/share/tourist/worktrees`, URLs open with `explorer.exe`.
 - GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
   A PR tour leaves a `refs/tourist/pr-<n>` ref.
+
+## Updating third-party mods (vendor/)
+
+Third-party mods (listed in `vendor/mods.tsv`: git-panel, git-diff, file-editor, editor-links,
+filetree, file-icons, tourist) each have a branch `upstream-<mod>` (pushed to origin) holding
+only untouched upstream copies of `mods/<mod>/`. To update one:
+
+    vendor/update.sh <mod> [ref]     # default: upstream's default branch
+
+It commits the new upstream copy to `upstream-<mod>` and merges that into the current branch,
+so local changes carry forward; it stops on conflicts (resolve, commit, or `git merge --abort`),
+and refuses to start mid-merge. Then run `herdr-app check` on the mod and try it.
+Upstream `*.test.*` files and Herdr's type files are left out. A new third-party mod: add a line
+to `mods.tsv`, then `vendor/update.sh <mod> <commit it was copied from> --adopt`.
+Bases adopted: powertools `8e61753`, cybertron288 `34e7c33`, CodeyPacker `c171a78`.
+The per-mod "re-apply after updating" notes above still describe what each local change is for.
