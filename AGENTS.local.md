@@ -263,6 +263,10 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
 - Jira (`jira.js`): the key in the PR title (after the gitmoji), else the branch, is read with
   `acli jira workitem view` while the PR loads. `withJira` adds it to every PR and branch prompt.
   The tour shows it as a clickable card; no key or acli means no ticket.
+- Ticket fit (Quick summary with a ticket): `quickPrompt` asks for `fit: {status, additions}`, status
+  `full-additions | full | partly | poor | wrong-ticket`, with definitions. `views/tour.js` `fitLine` draws
+  "Ticket fit: X" above the summary with a drawn circle (ansi2 Full, ansi3 Partly, ansi1 Poor; 🤔 Wrong
+  ticket). The summary itself: fit paragraph, "Outside the ticket:" / "Not done:" list, bullets, Watch out.
 - `askCopilot` uses `--output-format=json` (not `-s`) piped through `grep` for `assistant.message` and
   `session.usage_checkpoint` lines only (raw deltas pass `readTextFile`'s 1 MiB cap). `plan.made` holds
   seconds, AI credits and step times (PR, Jira, diff, agent), shown under the summary. A Quick plan with no

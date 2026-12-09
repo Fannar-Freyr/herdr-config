@@ -11,6 +11,26 @@ import { checkCounts } from "../checks.js";
 import { openUrl } from "../code.js";
 
 /** `v` is the Tourist view: its state is read here and its methods run on clicks. */
+// LOCAL: the Quick summary's ticket fit, as the agent judged it (`fit.status`): [label, circle color or null].
+function fitLook(fit, t) {
+  const n = Number(fit?.additions) || 0;
+  return ({
+    "full-additions": [`Full (with ${n === 1 ? "addition" : "additions"})`, t.ansi2],
+    "full": ["Full", t.ansi2],
+    "partly": ["Partly", t.ansi3],
+    "poor": ["Poor", t.ansi1],
+    "wrong-ticket": ["Wrong ticket", null],
+  })[fit?.status] ?? null;
+}
+
+/** "● Ticket fit: Full", on its own line; a wrong ticket gets 🤔 instead of a circle. */
+function fitLine(fit, t) {
+  const [label, color] = fitLook(fit, t);
+  return h_flex().gap(7).items_center().pb(2).text_size(13)
+    .child(color ? div().flex_none().size(10).rounded_full().bg(color) : div().flex_none().child("🤔"))
+    .child(div().font_semibold().child(`Ticket fit: ${label}`));
+}
+
 export function tourView(v, t) {
   const plan = v.plan, s = plan.stops[v.idx];
   const other = v.other, file = other ?? s.file;
@@ -73,6 +93,7 @@ export function tourView(v, t) {
     .when((plan.quick || (!other && v.idx === 0)) && Boolean(plan.jira), el => el.child(jiraCard(plan.jira, t)))
     .when((plan.quick || (!other && v.idx === 0)) && Boolean(plan.summary), el => el.child(v_flex().p(10).gap(4).rounded(8).bg(t.raised)
       .child(div().text_size(11.5).font_semibold().text_color(t.accent).child(plan.quick ? "Summary" : "Tour summary"))
+      .when(Boolean(fitLook(plan.fit, t)), el => el.child(fitLine(plan.fit, t)))
       .child(md(v, "summary", String(plan.summary)))
       .when(Boolean(plan.made), el => el.child(div().pt(2).text_size(11).text_color(t.dim)
         .child(`Made in ${plan.made.seconds} s${plan.made.steps?.length ? ` (${plan.made.steps.map(([n, t]) => `${n} ${t} s`).join(", ")})` : ""}${plan.made.credits != null ? ` · ${plan.made.credits.toFixed(2)} AI credits` : ""}${plan.savedAt ? " · saved" : ""}`)))))

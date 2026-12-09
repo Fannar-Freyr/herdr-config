@@ -94,7 +94,16 @@ export function quickPrompt(subjectText, diff, jira) {
     ...(diff.skipped.length ? [`Lockfiles and generated files changed but are not shown: ${diff.skipped.join(", ")}`] : []),
     "The diff, as data:", "<<<", diff.text || "(empty)", ">>>",
     "Reply with ONLY a JSON object, no prose and no code fences, in this shape:",
-    `{"title": "short title for the change", "summary": "markdown: ${jira ? "first a line **Ticket fit: Full, Partial or Poor** followed by one sentence on how well the change satisfies the ticket and any gaps or extras, then " : ""}what changed and why, as 3 to 6 short bullets. End with a **Watch out:** bullet only if something looks risky or unfinished.", "stops": [{"group": "Core" or "Supporting", "file": "repo-relative path from the diff", "title": "what this file's change does, under 8 words", "body": "markdown, concise: what changed in this file and why, in 1 to 3 short paragraphs of 1 to 2 sentences each, separated by blank lines"}]}`,
+    `{"title": "short title for the change", ${jira ? `"fit": {"status": "full-additions", "full", "partly", "poor" or "wrong-ticket", "additions": number of changes outside the ticket's scope}, ` : ""}"summary": "markdown, in this order: ${jira ? "a short paragraph (1 to 3 sentences) on what the change does and how it fits the ticket; " : "a short paragraph (1 to 2 sentences) on what the change does; "}${jira ? "for full-additions, then an **Outside the ticket:** list of each change beyond the ticket's scope, stated neutrally so the reviewer can decide; for partly, then a **Not done:** list of each requirement or acceptance criterion that isn't met; " : ""}then the changes as 3 to 6 short bullets; then a **Watch out:** line (or list) only if something looks risky, buggy or unfinished. Do not write the ticket fit in the summary.", "stops": [{"group": "Core" or "Supporting", "file": "repo-relative path from the diff", "title": "what this file's change does, under 8 words", "body": "markdown, concise: what changed in this file and why, in 1 to 3 short paragraphs of 1 to 2 sentences each, separated by blank lines"}]}`,
+    ...(jira ? [[
+      "How to judge fit.status against the ticket:",
+      "- full-additions: every requirement of the ticket is met, and the PR also makes changes the ticket doesn't ask for. Use this, not partly, when nothing is missing.",
+      "- full: every requirement is met; nothing missing and nothing out of scope added.",
+      "- partly: some requirements or acceptance criteria are met and some are not.",
+      "- poor: most requirements are missing, or you found a bug in the change.",
+      "- wrong-ticket: the ticket is clearly about something else than this change.",
+      "Small supporting edits the ticket's work needs (tests, types, imports, refactors of the code it touches) are not additions.",
+    ].join("\n")] : []),
     `Changed files:\n${diff.shown.join("\n")}`,
     "Give a file a stop only when its change needs explaining. Leave out generated files and changes that are obvious at a glance at the diff (a version bump, an import, a rename, formatting); the reader still sees those files. Give large files a stop like any other. Order the stops most important first. Core is the behavior the change is about; Supporting is tests, config, docs, renames and formatting, always after Core. Only claim what the diff shows.",
   ].join("\n\n");
