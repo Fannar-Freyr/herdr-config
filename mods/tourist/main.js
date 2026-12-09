@@ -1395,6 +1395,8 @@ export default class Tourist extends View {
     }
     // , opens the settings, on every screen.
     if (this.shortcuts.key(e, cx)) return;
+    // LOCAL: q closes the pane on every screen, unless q was given to a shortcut.
+    if (k === "q" && !this.shortcuts.idFor(e.keystroke)) { this.closePane(); cx.stop_propagation(); return; }
     if (this.phase === "setup" && !this.git.root) {
       handled = false; // still finding the repo; see pick()
     } else if (this.phase === "setup") {
@@ -1412,7 +1414,6 @@ export default class Tourist extends View {
       else handled = false;
     } else if (this.phase === "planning") {
       if (this.savedAsk && (k === "y" || k === "n")) this.answerSaved(k === "y");
-      else if (k === "q") this.closePane();
       else if (k === "escape") this.reset(cx);
       else handled = false;
     } else if (this.phase === "tour") {
@@ -1435,7 +1436,6 @@ export default class Tourist extends View {
       else if (is("review") && this.pr) this.startReview(cx);
       else if (is("checks") && this.pr) this.openChecks(cx);
       else if (is("replan") && this.savedKey) this.replan(cx);
-      else if (k === "q") this.closePane();
       else handled = false;
     } else if (this.phase === "fix") {
       if (k === "b" || k === "escape") this.closeFix();
@@ -1448,7 +1448,6 @@ export default class Tourist extends View {
       if (k === "b" || k === "escape") this.closeMerge();
       else if ((is("merge")) || k === "enter") this.doMerge(cx);
       else if (is("open") && m?.phase === "merged") this.openPR();
-      else if (k === "q" && m?.phase === "merged") this.closePane();
       else if (k === "c" && m?.phase === "merged" && this.ticketTour() && m.approve?.phase !== "approving") this.closeTab(cx);
       else if (n >= 0 && n < (m?.methods?.length ?? 0)) this.moveMethod(n);
       else if (k === "j" || k === "down") this.moveMethod((m?.cursor ?? 0) + 1);
@@ -1475,8 +1474,7 @@ export default class Tourist extends View {
       else if (k === "k" || k === "up") this.moveVerdict((r?.cursor ?? 0) - 1);
       else handled = false;
     } else if (this.phase === "error") {
-      if (k === "q") this.closePane();
-      else if (k === "enter" || k === "escape") this.reset(cx);
+      if (k === "enter" || k === "escape") this.reset(cx);
       else handled = false;
     } else handled = false;
     if (handled) { cx.stop_propagation(); cx.notify(); }

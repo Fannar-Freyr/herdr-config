@@ -10,6 +10,8 @@ import { legend } from "../kit/legend.js";
 import { listNote } from "../kit/list.js";
 import { SIZE } from "../kit/theme.js";
 
+const MAX_W = 760;
+
 /** `v` is the Tourist view: its state is read here and its methods run on clicks. */
 export function setupView(v, t) {
   const g = v.git;
@@ -23,9 +25,10 @@ export function setupView(v, t) {
       .child(`Tour by ${v.agentName()}`)
       .when(v.agents.length > 1 && Boolean(v.keyOf("agent", "a")), el => el.child(div().text_color(t.accent).child(`· ${v.keyOf("agent", "a")} switches`)))));
   // Nothing can be picked until the repo and the agents are found (a second or two).
-  if (!g.root) return v_flex().id("setup").flex_1().min_h(0).p(SIZE.framePad).child(head)
-    .child(h_flex().pt(18).gap(10).items_center().text_size(12.5).text_color(t.muted)
-      .child(spinner(t).text_size(16)).child("Finding the repo and agents…"));
+  if (!g.root) return v_flex().id("setup").flex_1().min_h(0).p(SIZE.framePad).items_center()
+    .child(v_flex().w_full().max_w(MAX_W).child(head)
+      .child(h_flex().pt(18).gap(10).items_center().text_size(12.5).text_color(t.muted)
+        .child(spinner(t).text_size(16)).child("Finding the repo and agents…")));
   // A click works like moving there and pressing enter.
   const click = (i) => (_e, cx) => { v.leaveBox(); v.cursor = i; v.pick(cx); cx.notify(); };
   // On the first step, the count follows the highlighted scope.
@@ -75,10 +78,12 @@ export function setupView(v, t) {
       .child(`Touring: ${s?.label ?? ""}${v.scope === "feature" ? ` · "${v.featureInput.value().trim()}"` : ""}${pr ? ` · #${pr.number} ${pr.title}` : ""}${v.steps().includes("pass") && v.pass === "since" ? " · changes since your last review" : ""}`));
     help = [["j/k", "move"], ["enter", "start the tour"], ["esc", "back"]];
   }
-  if (!v.typing) help.push([",", "settings"]);
-  return v_flex().id("setup").flex_1().min_h(0).overflow_y_scrollbar().p(SIZE.framePad)
-    .child(head)
-    .child(sectionLabel(t, title))
-    .children(rows)
-    .when(v.shortcuts.showHints, (el) => el.child(div().pt(SIZE.frameGap).child(legend(t, help))));
+  if (!v.typing) help.push([",", "settings"], ["q", "close"]);
+  // LOCAL: the steps sit in a centred column, so options don't stretch across a wide pane.
+  return v_flex().id("setup").flex_1().min_h(0).overflow_y_scrollbar().p(SIZE.framePad).items_center()
+    .child(v_flex().w_full().max_w(MAX_W)
+      .child(head)
+      .child(sectionLabel(t, title))
+      .children(rows)
+      .when(v.shortcuts.showHints, (el) => el.child(div().pt(SIZE.frameGap).child(legend(t, help)))));
 }
