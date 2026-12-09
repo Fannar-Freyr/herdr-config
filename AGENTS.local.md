@@ -234,7 +234,14 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
 - WSL mode (`wsl.js`): `exec` runs in the distro, so Windows paths go through `guest()`,
   worktrees live in `~/.local/share/tourist/worktrees`, URLs open with `explorer.exe`.
 - GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
-  A PR tour leaves a `refs/tourist/pr-<n>` ref.
+  A PR tour leaves a `refs/tourist/pr-<n>` ref. The PR picker leaves out dependabot (`listPRs` `--search -author:app/dependabot`).
+- Quick summary (the default depth, key 0; branch, commit and PR only, `depthsFor`): `quick.js`
+  inlines the diff (lockfiles and generated files only named, 12 KB a file, 80 KB in all), and
+  `quickPrompt` asks once with no tools (`COPILOT_QUICK`: medium effort, `--available-tools=`, no MCP
+  or repo instructions). The result has one stop per file, whole diff, summary on every file, and no Deeper or More technical buttons.
+- Jira (`jira.js`): the key in the PR title (after the gitmoji), else the branch, is read with
+  `acli jira workitem view` while the PR loads. `withJira` adds it to every PR and branch prompt.
+  The tour shows it as a clickable card; no key or acli means no ticket.
 
 ## Updating third-party mods (vendor/)
 

@@ -46,7 +46,8 @@ export async function repoName(root, on) {
 /** The repo's open pull requests, newest first. */
 export async function listPRs(root, on) {
   const repo = await repoName(root, on);
-  return JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--json", LIST_FIELDS], { cwd: root, on }));
+  // LOCAL: bots' PRs (dependabot) are left out.
+  return JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--search", "-author:app/dependabot", "--json", LIST_FIELDS], { cwd: root, on }));
 }
 
 /**

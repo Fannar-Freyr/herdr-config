@@ -8,6 +8,7 @@ import { spinner, textInput } from "../kit/controls.js";
 import { paneHeader, paneBar, tag } from "../kit/pane.js";
 import { diffView } from "./diff.js";
 import { checkCounts } from "../checks.js";
+import { openUrl } from "../code.js";
 
 /** `v` is the Tourist view: its state is read here and its methods run on clicks. */
 export function tourView(v, t) {
@@ -31,8 +32,8 @@ export function tourView(v, t) {
     .hover(st => st.bg(t.hover)).on_click(() => v.openInEditor())
     .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.accent).font_family(settings().font_family).child(file))
     .child(div().flex_shrink_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(v.pr
-      ? `${other ? "whole diff" : `lines ${s.start}–${s.end}`}  ·  click a line to comment, shift-click to extend${v.comments.length ? ` (${v.comments.length} saved)` : ""}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens the PR` : ""}`
-      : `lines ${s.start}–${s.end}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens` : ""}`));
+      ? `${other || plan.quick ? "whole diff" : `lines ${s.start}–${s.end}`}  ·  click a line to comment, shift-click to extend${v.comments.length ? ` (${v.comments.length} saved)` : ""}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens the PR` : ""}`
+      : `${plan.quick ? "whole diff" : `lines ${s.start}–${s.end}`}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens` : ""}`));
   // On PR tours each diff line takes a comment. A re-review's removed lines are from the old
   // commit, so comments and threads on the base's side don't belong on them.
   const newSide = list => v.pr?.sinceOid ? list.filter(c => c.side !== "old") : list;
@@ -68,9 +69,12 @@ export function tourView(v, t) {
     .when(!other && v.idx === 0 && Boolean(v.ticketPreviousFeedback), el => el.child(v_flex().p(10).gap(4).rounded(8).bg(t.raised)
       .child(div().text_size(11.5).font_semibold().text_color(t.accent).child("Previous review feedback"))
       .child(md(v, "ticket-feedback", v.ticketPreviousFeedback))))
-    .when(!other && v.idx === 0 && Boolean(plan.summary), el => el.child(v_flex().p(10).gap(4).rounded(8).bg(t.raised)
-      .child(div().text_size(11.5).font_semibold().text_color(t.accent).child("Tour summary"))
+    // LOCAL: the Jira ticket, and a Quick summary's summary on every file.
+    .when((plan.quick || (!other && v.idx === 0)) && Boolean(plan.jira), el => el.child(jiraCard(plan.jira, t)))
+    .when((plan.quick || (!other && v.idx === 0)) && Boolean(plan.summary), el => el.child(v_flex().p(10).gap(4).rounded(8).bg(t.raised)
+      .child(div().text_size(11.5).font_semibold().text_color(t.accent).child(plan.quick ? "Summary" : "Tour summary"))
       .child(md(v, "summary", String(plan.summary)))))
+    .when(!other && plan.quick, el => el.child(div().text_size(11.5).font_semibold().text_color(t.accent).child(s.file.split("/").pop())))
     .when(!other, el => el.child(md(v, `body-${v.idx}`, String(s.body ?? ""))))
     .when(Boolean(other) && noteList.length === 0 && !v.busy, el => el.child(div().text_size(12).text_color(t.dim)
       .child(`The tour doesn't stop here.${tips.length ? ` Press ${tips.join(", or ")}.` : ""}`)))
@@ -92,8 +96,8 @@ export function tourView(v, t) {
     .child(button(t, "prev", "Previous", v.keyOf("prev", "k"), Boolean(v.moveTarget(-1)), (_e, cx) => { v.move(-1, cx); cx.notify(); }))
     .child(button(t, "next", nextLabel(v), v.keyOf("next", "j"), Boolean(v.moveTarget(1)), (_e, cx) => { v.move(1, cx); cx.notify(); }))
     .when(Boolean(other), el => el.child(button(t, "explainfile", "Explain", v.keyOf("explain", "e"), free, (_e, cx) => { v.explainFile(cx); cx.notify(); })))
-    .child(button(t, "deeper", "Deeper", v.keyOf("deeper", "d"), free, (_e, cx) => { v.deeper(cx); cx.notify(); }))
-    .child(button(t, "tech", "More technical", v.keyOf("technical", "t"), free, (_e, cx) => { v.technical(cx); cx.notify(); }))
+    .when(!plan.quick, el => el.child(button(t, "deeper", "Deeper", v.keyOf("deeper", "d"), free, (_e, cx) => { v.deeper(cx); cx.notify(); }))
+      .child(button(t, "tech", "More technical", v.keyOf("technical", "t"), free, (_e, cx) => { v.technical(cx); cx.notify(); })))
     .child(button(t, "askbtn", "Ask", v.keyOf("ask", "a"), free, (_e, cx) => { v.startAsking(cx); cx.notify(); }))
     .when(Boolean(v.pr), el => el.child(button(t, "review", v.comments.length ? `Post review (${v.comments.length})` : "Review", v.keyOf("review", "p"),
       v.comments.length > 0 || !v.pr.mine, (_e, cx) => { v.startReview(cx); cx.notify(); })))
@@ -138,6 +142,15 @@ export function tourView(v, t) {
 }
 
 const RAIL_WIDTH = 225;
+
+/** LOCAL: the Jira ticket the PR or branch names. Click opens it. */
+function jiraCard(j, t) {
+  return h_flex().id("jira").p(10).gap(8).items_center().rounded(8).bg(t.raised).cursor_pointer()
+    .hover(st => st.bg(t.hover)).on_click(() => { if (j.url) openUrl(j.url); })
+    .child(div().flex_none().text_size(11.5).font_semibold().text_color(t.accent).child(j.key))
+    .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(j.title))
+    .when(Boolean(j.status), el => el.child(div().flex_none().px(6).rounded(4).bg(t.background).text_size(11).text_color(t.dim).child(j.status)));
+}
 
 /** The agent's markdown, with file:line references as links that move the code panel. */
 function md(v, id, text) {

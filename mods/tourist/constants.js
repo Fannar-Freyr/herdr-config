@@ -8,10 +8,14 @@ export const SCOPES = [
   { key: "f", id: "feature", label: "A feature", hint: "describe it, the agent finds the code" },
 ];
 export const DEPTHS = [
+  // LOCAL: Quick summary, for branch, commit and PR tours (see depthsFor).
+  { key: "0", id: "quick", label: "Quick summary", text: "A summary and a note per file, beside each file's diff. One fast pass, no follow-ups." },
   { key: "1", id: "overview", label: "Overview", text: "Very simple words, for someone new to this code. 1 to 2 short sentences per stop: what this part does and why it's here. No jargon and no function names." },
   { key: "2", id: "normal", label: "Normal", text: "Simple words and short sentences. 2 to 3 sentences per stop: what this code does and how it connects to the stop before. Name a function only when the reader needs it to follow along. The reader can ask for more detail." },
   { key: "3", id: "deep", label: "Deep", text: "Technical. Explain mechanisms, data flow, edge cases and tradeoffs. Up to 10 sentences per stop." },
 ];
+/** LOCAL: the depths a scope offers. Quick summary needs a diff, so the whole repo and a feature don't get it. */
+export const depthsFor = scope => ["branch", "commit", "pr"].includes(scope) ? DEPTHS : DEPTHS.filter(d => d.id !== "quick");
 // The re-review step, shown for a PR you reviewed before at an older head.
 export const PASSES = [
   { key: "s", id: "since", label: "Changes since your last review" },
@@ -60,6 +64,8 @@ export const COPILOT_MODEL = ["--model=claude-haiku-5.5", "--reasoning-effort=hi
 const COPILOT_GIT = ["--allow-tool=shell(git diff:*)", "--allow-tool=shell(git log:*)", "--allow-tool=shell(git show:*)", "--allow-tool=shell(git status:*)"];
 export const COPILOT_TOOLS = [...COPILOT_GIT, "--deny-tool=write"];
 export const COPILOT_FIX_TOOLS = ["--allow-tool=write", "--allow-tool=shell(git diff:*)", "--allow-tool=shell(git status:*)"];
+// LOCAL: Quick summary has the diff in its prompt: no tools, no MCP servers or repo instructions to load.
+export const COPILOT_QUICK = ["--model=claude-haiku-5.5", "--reasoning-effort=medium", "--available-tools=", "--disable-builtin-mcps", "--no-custom-instructions"];
 // The agents a tour can use, in the order Tourist prefers them. LOCAL: Copilot added first.
 export const AGENTS = [{ id: "copilot", name: "Copilot" }, { id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }];
 // File extensions the editor highlights with another language's grammar.

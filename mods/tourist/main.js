@@ -16,11 +16,13 @@ import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle } from "gpui-base";
 import { nextCommand, panes, props, run, notify, shared, setShared, focused, closeOverlay, checking } from "herdr";
 import { colors, SIZE, paneBackground, seeThroughOpacity } from "./kit/theme.js";
-import { SCOPES, DEPTHS, PASSES, SPLIT_WIDTH, SHORTCUTS } from "./constants.js";
+import { SCOPES, PASSES, SPLIT_WIDTH, SHORTCUTS, depthsFor } from "./constants.js";
 import { Shortcuts } from "./kit/shortcuts.js";
 import { startFolder, readRepo, git, newFileDiff } from "./git.js";
 import { AgentSession, agentName, findAgents, rememberAgent } from "./agent.js";
-import { subject, planPrompt, prSubject, prPlanPrompt, followUpPrompt, filePrompt, checkPrompt, fixPrompt, fixReplyPrompt, parsePlan } from "./plan.js";
+import { subject, planPrompt, prSubject, prPlanPrompt, followUpPrompt, filePrompt, checkPrompt, fixPrompt, fixReplyPrompt, parsePlan, withJira, quickSubject, quickPrompt } from "./plan.js";
+import { jiraKey, loadJira } from "./jira.js"; // LOCAL
+import { quickDiff } from "./quick.js"; // LOCAL
 import { readExcerpt, openInEditor, openUrl } from "./code.js";
 import { listPRs, loadPR, prFileDiff, prFileStats, listThreads, replyToThread, setThreadResolved } from "./pr.js";
 import { lastReviewed, saveReviewed, haveCommit, changesSince } from "./since.js";
@@ -110,7 +112,7 @@ export default class Tourist extends View {
     this.ticketPreviousFeedback = "";
     this.handBack = null; // sending the comments to the ticket's agent: { confirm, error }
     this.cwd = props()?.folder ?? start.cwd; this.on = this.ticket ? null : start.on;
-    this.phase = "setup"; this.scope = "branch"; this.depth = "normal";
+    this.phase = "setup"; this.scope = "branch"; this.depth = "quick"; // LOCAL: Quick summary by default
     this.git = { root: null, branch: "", base: null, mergeBase: null, changed: [], untracked: [], head: "" };
     this.plan = null; this.idx = 0; this.codeError = null;
     this.session = null;  // the AgentSession of the tour in progress
@@ -413,7 +415,13 @@ export default class Tourist extends View {
     if (this.scope === "pr" && !this.prNumber) return;
     if (focus) this.leaveBox();
     this.phase = "planning";
-    const session = this.session = new AgentSession(this.agent, this.git.root);
+    // LOCAL: Quick summary only where there's a diff; Jira for PR and branch tours, read alongside.
+    if (this.depth === "quick" && !depthsFor(this.scope).some(d => d.id === "quick")) this.depth = "normal";
+    const quick = this.depth === "quick";
+    const listed = this.scope === "pr" ? this.prs?.find(p => p.number === this.prNumber) : null;
+    let jiraP = this.scope === "pr" ? loadJira(jiraKey(listed?.title, listed?.headRefName), this.on)
+      : this.scope === "branch" ? loadJira(jiraKey("", this.git.branch), this.on) : Promise.resolve(null);
+    const session = this.session = new AgentSession(this.agent, this.git.root, { quick });
     const gen = this.gen = (this.gen ?? 0) + 1;
     cx.spawn(async cx => {
       try {
@@ -435,6 +443,7 @@ export default class Tourist extends View {
             Object.assign(pr, { sinceOid: last.oid, sinceAt: last.at, sinceFiles: changes.files, sinceCommits: changes.commits });
           }
           this.pr = pr; this.planNote = null; head = pr.headOid;
+          if (!listed) jiraP = loadJira(jiraKey(pr.title, pr.head), this.on); // LOCAL: opened without the PR list
           this.comments = await loadComments(commentKey(this.git.root, pr.number));
           this.viewed = await loadViewed(commentKey(this.git.root, pr.number));
           this.threads = []; this.threadsLoaded = false; this.threadsError = null;
@@ -450,11 +459,21 @@ export default class Tourist extends View {
             if (details.submitted) this.ticketSubmission = details.submitted;
             this.planNote = null;
           } else this.reviewTicket = null;
-          prompt = prPlanPrompt(prSubject(pr, this.reviewTicket), this.depth, this.reviewTicket);
+          prompt = quick ? null : prPlanPrompt(withJira(prSubject(pr, this.reviewTicket), await jiraP), this.depth, this.reviewTicket);
         } else {
           // HEAD now, not when Tourist opened, so a commit made since then plans again.
           head = await git(["rev-parse", "HEAD"], { cwd: this.git.root, on: this.on });
-          prompt = planPrompt(subject(this.scope, this.git, feature), this.depth);
+          prompt = quick ? null : planPrompt(withJira(subject(this.scope, this.git, feature), await jiraP), this.depth);
+        }
+        const jira = await jiraP;
+        if (gen !== this.gen) return;
+        if (quick) {
+          this.planNote = "Reading the diff"; cx.notify();
+          const diff = await quickDiff(this.scope, this.git, this.pr, this.on);
+          if (gen !== this.gen) return;
+          if (!diff.files.length) throw new Error("There are no changes to summarise.");
+          this.planNote = null;
+          prompt = quickPrompt(withJira(quickSubject(this.scope, this.git, this.pr), jira), diff, jira);
         }
         // The same tour of the same commit at the same depth was planned before: reuse it,
         // and its agent session when the agent matches.
@@ -464,7 +483,8 @@ export default class Tourist extends View {
         // A tour of a commit or PR that moved since (its saved-plan key changed) plans again instead.
         if (resume && (resume.savedKey ?? null) === (this.savedKey ?? null)) { plan = resume.plan; if (resume.agent === session.agent) session.id = resume.session; }
         else if (saved) { plan = saved.plan; plan.savedAt = saved.saved; if (saved.agent === session.agent) session.id = saved.session; }
-        if (!plan) plan = parsePlan(await session.ask(prompt));
+        if (!plan) { plan = parsePlan(await session.ask(prompt)); if (quick) plan.quick = true; if (jira) plan.jira = jira; }
+        session.quick = false; // LOCAL: follow-ups may read code again
         if (gen !== this.gen) return;
         this.plan = plan; this.phase = "tour"; this.show(resume ? Number(resume.idx) || 0 : 0, cx);
         this.loadRepoFiles(cx);
@@ -1212,7 +1232,7 @@ export default class Tourist extends View {
   }
 
   /** How many rows the current setup step has. */
-  stepRows() { return this.step === "scope" ? SCOPES.length : this.step === "pr" ? (this.prs?.length ?? 0) : this.step === "pass" ? PASSES.length : DEPTHS.length; }
+  stepRows() { return this.step === "scope" ? SCOPES.length : this.step === "pr" ? (this.prs?.length ?? 0) : this.step === "pass" ? PASSES.length : depthsFor(this.scope).length; }
 
   /** Moves the highlight within the current setup step. */
   moveCursor(delta) {
@@ -1226,7 +1246,7 @@ export default class Tourist extends View {
     this.cursor = step === "scope" ? SCOPES.findIndex(s => s.id === this.scope)
       : step === "pr" ? Math.max(0, (this.prs ?? []).findIndex(p => p.number === this.prNumber))
       : step === "pass" ? Math.max(0, PASSES.findIndex(p => p.id === this.pass))
-      : DEPTHS.findIndex(d => d.id === this.depth);
+      : Math.max(0, depthsFor(this.scope).findIndex(d => d.id === this.depth));
   }
 
   back() {
@@ -1279,7 +1299,7 @@ export default class Tourist extends View {
       this.pass = PASSES[this.cursor].id;
       this.goStep("depth");
     } else {
-      this.depth = DEPTHS[this.cursor].id;
+      this.depth = depthsFor(this.scope)[this.cursor].id;
       this.start(cx);
     }
   }
@@ -1347,7 +1367,7 @@ export default class Tourist extends View {
       handled = false; // still finding the repo; see pick()
     } else if (this.phase === "setup") {
       // Scopes and depths have letters. PRs take 1 to 9 for the first nine.
-      const list = this.step === "scope" ? SCOPES : this.step === "depth" ? DEPTHS : this.step === "pass" ? PASSES : null;
+      const list = this.step === "scope" ? SCOPES : this.step === "depth" ? depthsFor(this.scope) : this.step === "pass" ? PASSES : null;
       const letter = list ? list.findIndex(x => x.key === k) : /^[1-9]$/.test(k) && +k <= this.stepRows() ? +k - 1 : -1;
       const onFeature = this.step === "scope" && SCOPES[this.cursor]?.id === "feature";
       if (letter >= 0) this.cursor = letter;
