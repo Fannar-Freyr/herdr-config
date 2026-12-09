@@ -306,12 +306,9 @@ export default class Tourist extends View {
     if (asked === "branch" && repo.changed.length > 0) { this.scope = "branch"; this.goStep("depth"); }
     else this.goStep("scope");
     if (cx && !this.ticketPR) this.loadPRs(cx); // LOCAL: the PR list is ready (or on its way) when the PR step opens
+    // LOCAL: opened plainly, Tourist starts on the first step; it doesn't resume the last tour
+    // (a PR's saved tour is offered once picked again).
     if (cx && this.ticketPR) await this.openPropPR(cx);
-    // Opened plainly (not for a ticket or a scope): the tour that was open when Tourist closed here.
-    else if (cx && !this.ticket && !asked) {
-      const r = resumeFor(repo.root);
-      if (r) this.resumeTour(r, cx);
-    }
   }
 
   /**
@@ -423,7 +420,7 @@ export default class Tourist extends View {
     let jiraP = this.scope === "pr" ? loadJira(jiraKey(listed?.title, listed?.headRefName), this.on)
       : this.scope === "branch" ? loadJira(jiraKey("", this.git.branch), this.on) : Promise.resolve(null);
     const session = this.session = new AgentSession(this.agent, this.git.root, { quick });
-    const began = Date.now(); // LOCAL: shown at the end of the summary, with each step's time
+    let began = Date.now(); // LOCAL: shown at the end of the summary, with each step's time
     let mark = began; const steps = [];
     const lap = name => { const now = Date.now(); steps.push([name, Math.round((now - mark) / 100) / 10]); mark = now; };
     const gen = this.gen = (this.gen ?? 0) + 1;
@@ -491,9 +488,10 @@ export default class Tourist extends View {
         if (gen !== this.gen) return;
         // A tour of a commit or PR that moved since (its saved-plan key changed) plans again instead.
         if (resume && (resume.savedKey ?? null) === (this.savedKey ?? null)) { plan = resume.plan; if (resume.agent === session.agent) session.id = resume.session; }
-        else if (saved) { plan = saved.plan; plan.savedAt = saved.saved; if (saved.agent === session.agent) session.id = saved.session; }
+        // LOCAL: a saved tour is offered, not taken: y opens it, n plans a new one.
+        else if (saved && await (async () => { const asked = Date.now(); const yes = await this.askSaved(saved, cx); began += Date.now() - asked; mark = Date.now(); return yes; })()) { plan = saved.plan; plan.savedAt = saved.saved; if (saved.agent === session.agent) session.id = saved.session; }
+        if (gen !== this.gen) return;
         if (!plan) {
-          lap("lookup");
           const reply = await session.ask(prompt);
           lap("agent");
           plan = parsePlan(reply, quickFiles); if (quick) plan.quick = true; if (jira) plan.jira = jira;
@@ -1331,7 +1329,24 @@ export default class Tourist extends View {
     else openInEditor(`${this.git.root}/${s.file}`, s.start);
   }
 
+  /** LOCAL: asks on the planning screen whether to open the saved tour (y) or plan a new one (n). */
+  askSaved(saved, cx) {
+    return new Promise(resolve => { this.savedAsk = { at: saved.saved, resolve }; cx.notify(); });
+  }
+
+  answerSaved(yes) {
+    const ask = this.savedAsk; this.savedAsk = null;
+    ask?.resolve(yes);
+  }
+
+  /** LOCAL: q closes Tourist's pane; reopening it brings the tour back. */
+  closePane() {
+    const pane = ownPane();
+    if (pane) run("pane.close", { pane });
+  }
+
   reset(cx, keepTicket = false) {
+    this.answerSaved(false);
     if (!keepTicket) { publishTicketReview(this, true); this.ticketReviewActive = false; }
     this.ticketWaiting = false;
     this.gen = (this.gen ?? 0) + 1;
@@ -1394,7 +1409,9 @@ export default class Tourist extends View {
       else if (is("agent") && this.agents.length > 1) this.switchAgent();
       else handled = false;
     } else if (this.phase === "planning") {
-      if (k === "escape" || k === "q") this.reset(cx);
+      if (this.savedAsk && (k === "y" || k === "n")) this.answerSaved(k === "y");
+      else if (k === "q") this.closePane();
+      else if (k === "escape") this.reset(cx);
       else handled = false;
     } else if (this.phase === "tour") {
       if (is("next") || k === "down") this.move(1, cx);
@@ -1416,7 +1433,7 @@ export default class Tourist extends View {
       else if (is("review") && this.pr) this.startReview(cx);
       else if (is("checks") && this.pr) this.openChecks(cx);
       else if (is("replan") && this.savedKey) this.replan(cx);
-      else if (k === "q") this.reset(cx);
+      else if (k === "q") this.closePane();
       else handled = false;
     } else if (this.phase === "fix") {
       if (k === "b" || k === "escape") this.closeFix();
@@ -1429,7 +1446,7 @@ export default class Tourist extends View {
       if (k === "b" || k === "escape") this.closeMerge();
       else if ((is("merge")) || k === "enter") this.doMerge(cx);
       else if (is("open") && m?.phase === "merged") this.openPR();
-      else if (k === "q" && m?.phase === "merged") this.reset(cx);
+      else if (k === "q" && m?.phase === "merged") this.closePane();
       else if (k === "c" && m?.phase === "merged" && this.ticketTour() && m.approve?.phase !== "approving") this.closeTab(cx);
       else if (n >= 0 && n < (m?.methods?.length ?? 0)) this.moveMethod(n);
       else if (k === "j" || k === "down") this.moveMethod((m?.cursor ?? 0) + 1);
@@ -1456,7 +1473,8 @@ export default class Tourist extends View {
       else if (k === "k" || k === "up") this.moveVerdict((r?.cursor ?? 0) - 1);
       else handled = false;
     } else if (this.phase === "error") {
-      if (k === "enter" || k === "q" || k === "escape") this.reset(cx);
+      if (k === "q") this.closePane();
+      else if (k === "enter" || k === "escape") this.reset(cx);
       else handled = false;
     } else handled = false;
     if (handled) { cx.stop_propagation(); cx.notify(); }

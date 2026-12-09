@@ -113,7 +113,7 @@ export function tourView(v, t) {
     .when(Boolean(v.pr?.mine), el => el.child(button(t, "merge", "Merge", v.keyOf("merge", "m"), true, (_e, cx) => { v.startMerge(cx); cx.notify(); })))
     .child(button(t, "layout", v.isSplit() ? "Stacked" : "Split", v.keyOf("split", "s"), true, (_e, cx) => { v.toggleSplit(); cx.notify(); }))
     .when(Boolean(v.pr), el => el.child(button(t, "files", v.showFiles ? "Hide files" : "Files", v.keyOf("files", "b"), true, (_e, cx) => { v.showFiles = !v.showFiles; cx.notify(); })))
-    .child(button(t, "restart", "New tour", "q", true, (_e, cx) => { v.reset(cx); cx.notify(); }));
+    .child(button(t, "restart", "Close", "q", true, () => v.closePane()));
   // Code and explanation sit in a resizable group: drag the line between them.
   // The group remembers each layout's sizes under its id.
   const codeSide = v_flex().size_full().min_h(0).min_w(0).overflow_hidden().child(fileLine).child(code);

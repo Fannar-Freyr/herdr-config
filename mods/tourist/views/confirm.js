@@ -56,7 +56,7 @@ export function confirmDialog(v, t) {
       : ` Ticket #${ticket.number} was not approved: ${a.error}`;
     return card(t, `Merged into ${v.pr.base}`, `PR #${v.pr.number}, ${method ? method.label.toLowerCase() : "merged"}.${approval}`, [
       button(t, "merged-back", "Back to tour", "b", true, (_e, cx) => { v.closeMerge(); cx.notify(); }),
-      button(t, "merged-new", "New tour", "q", true, (_e, cx) => { v.reset(cx); cx.notify(); }),
+      button(t, "merged-new", "Close", "q", true, () => v.closePane()),
       button(t, "merged-open", "Open PR", v.keyOf("open", "o"), true, (_e, cx) => { v.openPR(); cx.notify(); }),
       ...(ticket ? [button(t, "merged-close", "Close tab", "c", a?.phase !== "approving", (_e, cx) => { v.closeTab(cx); cx.notify(); })] : []),
     ]);
