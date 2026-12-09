@@ -56,7 +56,7 @@ export const FIX_TOOLS = ["--allowedTools", "Read", "Grep", "Glob", "Edit", "Mul
 // LOCAL: Copilot CLI's permissions. Reading files needs no approval; anything else not allowed
 // here is refused in -p mode. Writes are denied outright except in a fix's worktree.
 // LOCAL: model and effort for every Tourist Copilot run.
-export const COPILOT_MODEL = ["--model=claude-opus-5.5", "--reasoning-effort=medium"];
+export const COPILOT_MODEL = ["--model=claude-haiku-5.5", "--reasoning-effort=high"];
 const COPILOT_GIT = ["--allow-tool=shell(git diff:*)", "--allow-tool=shell(git log:*)", "--allow-tool=shell(git show:*)", "--allow-tool=shell(git status:*)"];
 export const COPILOT_TOOLS = [...COPILOT_GIT, "--deny-tool=write"];
 export const COPILOT_FIX_TOOLS = ["--allow-tool=write", "--allow-tool=shell(git diff:*)", "--allow-tool=shell(git status:*)"];
