@@ -159,6 +159,12 @@ async function fetchRemote(top, remote, on) {
   return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
 }
 
+// "ACQ-2689/kanban-to-program" -> "Kanban to program": drop any "prefix/", kebab to words.
+export const spaceName = (branch) => {
+  const words = branch.slice(branch.lastIndexOf("/") + 1).replace(/[-_]+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : branch;
+};
+
 export default class Worktree extends View {
   init(_props, cx) {
     this.on = this.space()?.machine;
@@ -260,11 +266,12 @@ export default class Worktree extends View {
     const r = await git(this.repo.top, add, this.on, 600_000);
     if (!r.ok) return r.err || "git worktree add failed.";
     const p = props();
-    // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
+    // Named after the branch in words; nesting under the repo comes from git, not the name.
+    const name = spaceName(branch);
     if (p.layout && shared("spaceLayouts.profiles")?.default) {
-      setShared("spaceLayouts.request", { id: `${Date.now()}-${Math.random()}`, at: Date.now(), op: "new-space", args: { folder: path, machine: this.on ?? "" } });
+      setShared("spaceLayouts.request", { id: `${Date.now()}-${Math.random()}`, at: Date.now(), op: "new-space", args: { folder: path, machine: this.on ?? "", name } });
       run("my-status.space-layouts");
-    } else run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, argv: p.argv });
+    } else run("space.new", { folder: path, machine: this.on ?? "", name, tab: p.tab, argv: p.argv });
     return "";
   }
 

@@ -27,6 +27,7 @@
   (`space.new` in the group's folder) and, for git repos only, "New worktree". Left-click
   folds; the fold chevron sits at the header's right end. Spaces under a group are indented
   `GROUP_INDENT` = 4 px.
+- my-worktree names each new worktree space after its branch (`spaceName`): it drops any `prefix/` and turns kebab case into words, capitalising the first. For example, `ACQ-2689/kanban-to-program` becomes "Kanban to program". Nesting under the repo comes from git, not the name.
 - "New worktree" opens `mods/my-worktree` (a clone of the shipped worktree mod)
   with `base: "default"`: it runs `git fetch <remote>`, then
   `git worktree add --no-track -b <branch> <path> <remote>/<default>` (origin/HEAD,
