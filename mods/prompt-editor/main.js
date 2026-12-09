@@ -89,7 +89,7 @@ export default class PromptEditor extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" "$1"', local(this.target), text],
+        const r = await exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" -- "$1"', local(this.target), text],
           { on: machineOf(this.target), timeout: 20_000 });
         if (r.code) throw new Error(r.stderr.trim() || `exit ${r.code}`);
         localStorage.removeItem("draft");
