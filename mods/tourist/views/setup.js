@@ -49,7 +49,10 @@ export function setupView(v, t) {
     title = stepTitle("Which pull request");
     const prs = v.prs ?? [];
     rows = prs.map((p, i) => option(t, `pr-${p.number}`, i < 9 ? String(i + 1) : "·", `#${p.number} ${p.title}`,
-      `${p.author?.login ?? ""} · ${p.headRefName} → ${p.baseRefName} · ${p.changedFiles} files +${p.additions} −${p.deletions}${p.isDraft ? " · draft" : ""}`,
+      // LOCAL: additions green, deletions red
+      h_flex().flex_wrap().gap_x(4).child(`${p.author?.login ?? ""} · ${p.headRefName} → ${p.baseRefName} · ${p.changedFiles} files`)
+        .child(div().text_color(t.ansi2).child(`+${p.additions}`))
+        .child(div().text_color(t.ansi1).child(`−${p.deletions}`)).when(p.isDraft, el => el.child("· draft")),
       v.cursor === i, click(i)));
     if (v.prsError) rows = [note(v.prsError)];
     else if (!v.prs) rows = [note("Loading open pull requests…")];

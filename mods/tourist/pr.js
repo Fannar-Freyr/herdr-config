@@ -46,8 +46,25 @@ export async function repoName(root, on) {
 /** The repo's open pull requests, newest first. */
 export async function listPRs(root, on) {
   const repo = await repoName(root, on);
-  // LOCAL: bots' PRs (dependabot) are left out.
-  return JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--search", "-author:app/dependabot", "--json", LIST_FIELDS], { cwd: root, on }));
+  // LOCAL: bots' PRs (dependabot) are left out. Titles get their gitmoji from GitHub's titleHTML,
+  // read alongside (gh pr list has no such field); a failure keeps the plain titles.
+  const [owner, name] = repo.split("/");
+  const html = gh(["api", "graphql", "-f", `query=query($o:String!,$n:String!){repository(owner:$o,name:$n){pullRequests(states:OPEN,first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number titleHTML}}}}`, "-F", `o=${owner}`, "-F", `n=${name}`], { cwd: root, on })
+    .then(s => new Map(JSON.parse(s).data.repository.pullRequests.nodes.map(n => [n.number, n.titleHTML])), () => new Map());
+  const list = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--search", "-author:app/dependabot", "--json", LIST_FIELDS], { cwd: root, on }));
+  const titles = await html;
+  for (const p of list) p.title = plain(titles.get(p.number), p.title);
+  return list;
+}
+
+// GitHub's titleHTML (emoji put in for :shortcodes:) as text: tags dropped, entities read back.
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function plain(html, title) {
+  if (!html) return title;
+  return html.replace(/<[^>]*>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => e[0] !== "#" ? ENTITIES[e.toLowerCase()] ?? m
+      : String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : Number(e.slice(1))))
+    .trim() || title;
 }
 
 /**

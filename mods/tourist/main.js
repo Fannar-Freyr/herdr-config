@@ -112,7 +112,7 @@ export default class Tourist extends View {
     this.ticketPreviousFeedback = "";
     this.handBack = null; // sending the comments to the ticket's agent: { confirm, error }
     this.cwd = props()?.folder ?? start.cwd; this.on = this.ticket ? null : start.on;
-    this.phase = "setup"; this.scope = "branch"; this.depth = "quick"; // LOCAL: Quick summary by default
+    this.phase = "setup"; this.scope = "pr"; this.depth = "quick"; // LOCAL: Quick summary by default
     this.git = { root: null, branch: "", base: null, mergeBase: null, changed: [], untracked: [], head: "" };
     this.plan = null; this.idx = 0; this.codeError = null;
     this.session = null;  // the AgentSession of the tour in progress
@@ -299,12 +299,13 @@ export default class Tourist extends View {
     this.agents = found.agents; this.agent = found.agent;
     if (!this.agent) { this.fail("Tourist needs the copilot, claude or codex CLI on PATH, signed in."); return; }
     this.git = repo;
-    if (repo.changed.length === 0) this.scope = repo.head ? "commit" : "repo";
+    if (repo.changed.length === 0) this.scope = "pr"; // LOCAL: no commit or repo tours
     // Opened with a scope already chosen (Git Good's Tour button asks for "branch"): skip that
     // question. A branch with no changes still gets the question, since there is nothing to tour.
     const asked = props()?.scope;
     if (asked === "branch" && repo.changed.length > 0) { this.scope = "branch"; this.goStep("depth"); }
     else this.goStep("scope");
+    if (cx && !this.ticketPR) this.loadPRs(cx); // LOCAL: the PR list is ready (or on its way) when the PR step opens
     if (cx && this.ticketPR) await this.openPropPR(cx);
     // Opened plainly (not for a ticket or a scope): the tour that was open when Tourist closed here.
     else if (cx && !this.ticket && !asked) {
