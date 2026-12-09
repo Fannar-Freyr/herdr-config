@@ -29,6 +29,11 @@ export function setupView(v, t) {
     .child(v_flex().w_full().max_w(MAX_W).child(head)
       .child(h_flex().pt(18).gap(10).items_center().text_size(12.5).text_color(t.muted)
         .child(spinner(t).text_size(16)).child("Finding the repo and agents…")));
+  // LOCAL: opened on a PR with a depth (the status bar's Tour button): no list while it's found.
+  if (v.autoOpening) return v_flex().id("setup").flex_1().min_h(0).p(SIZE.framePad).items_center()
+    .child(v_flex().w_full().max_w(MAX_W).child(head)
+      .child(h_flex().pt(18).gap(10).items_center().text_size(12.5).text_color(t.muted)
+        .child(spinner(t).text_size(16)).child(`Opening a quick summary of PR #${v.autoOpening}…`)));
   // A click works like moving there and pressing enter.
   const click = (i) => (_e, cx) => { v.leaveBox(); v.cursor = i; v.pick(cx); cx.notify(); };
   // On the first step, the count follows the highlighted scope.

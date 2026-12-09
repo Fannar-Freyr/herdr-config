@@ -156,6 +156,8 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
   - Pulsing Copilot icon while the `copilot-pull-request-reviewer` review request is pending.
   - Comment icon with the count of unresolved review threads.
   - Clicking a chip opens the PR in the browser.
+  - A map icon (`icons/tour.svg`, open PRs only) opens Tourist beside the focused pane (`tour()`) with props `{folder, pr, depth: "quick"}`. It replaces a Tourist pane already in the tab and zooms when `tourist.full` is set.
+    - Tourist (LOCAL in `openPropPR`) shows a spinner instead of the PR list, then starts the quick summary of the whole PR. The saved-tour y/n prompt still applies.
 - Icons are in `mods/my-status/icons/` (`svg()` paths are relative to the config root, e.g. `mods/my-status/icons/copilot.svg`). The "N changed" and agent counts were removed on purpose.
 - If `gh` fails (PATH or auth), the chips silently show nothing.
 - `render()` calls `pr.tick(..., cx, true)`: `cx.notify()` throws during render ("This view could not be re-rendered"), so a key change from render must not notify.

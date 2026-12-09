@@ -320,14 +320,19 @@ export default class Tourist extends View {
   async openPropPR(cx) {
     const number = this.ticketPR;
     this.scope = "pr"; this.goStep("pr");
+    if (props()?.depth && !this.ticket) this.autoOpening = number; // LOCAL: setup shows a spinner, not the list
     this.prsLoading = true; this.prsError = null; cx.notify();
     try { this.prs = await listPRs(this.git.root, this.on); }
     catch (e) { this.prsLoading = false; this.fail(`Could not list the open pull requests to find PR #${number}: ${String(e?.message ?? e)}`); return; }
     this.prsLoading = false;
     if (this.step !== "pr") return; // the reader went back meanwhile
     const i = this.prs.findIndex(p => p.number === number);
+    this.autoOpening = null;
     if (i < 0) { this.fail(`PR #${number}${this.ticket ? ` of ticket #${this.ticket.number}` : ""} is not open on GitHub. It may be merged or closed already.`); return; }
     this.cursor = i;
+    // LOCAL: opened with a depth (the status bar's Tour button asks for "quick"): tour the whole PR at once.
+    const depth = depthsFor("pr").find(d => d.id === props()?.depth);
+    if (depth && !this.ticket) { this.prNumber = number; this.since = null; this.pass = "whole"; this.depth = depth.id; this.start(cx); return; }
     this.pick(cx);
   }
 

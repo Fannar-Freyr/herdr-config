@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings } from "herdr";
+import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared } from "herdr";
 import { AgentDirs } from "./agent-dirs.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
@@ -211,7 +211,30 @@ export default class WorkspaceStatus extends View {
         .child(icon("copilot").text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 })))))
       .when(open && p.unresolved > 0, (el) => el.child(this.hop("pr-threads", h_flex().id("pr-threads").gap(4).items_center().text_color(t.foreground)
         .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
-        .child(icon("comment")).child(String(p.unresolved)))));
+        .child(icon("comment")).child(String(p.unresolved)))))
+      // Its own button: the chips' click still opens GitHub.
+      .when(open, (el) => el.child(div().id("pr-tour").flex_none().text_color(t.muted).hover((s) => s.text_color(t.accent))
+        .tooltip("Tour this PR: a quick summary in Tourist")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.tour(p, cx); })
+        .child(icon("tour"))));
+  }
+
+  // Opens Tourist beside the focused pane on a quick summary of this PR (replacing a Tourist already in the tab),
+  // zoomed when Tourist's "Open in full screen" is on, as its own key does.
+  tour(p, cx) {
+    const at = this.where(), tab = focused()?.tab;
+    if (!at || !tab) return;
+    const open = panes().find((x) => x.mod === "tourist" && x.tab === tab);
+    if (open) run("pane.close", { pane: open.pane });
+    run("pane.split", { direction: "right", mod: "tourist", props: { folder: at.cwd, pr: p.number, depth: "quick" } });
+    if (shared("tourist.full") !== true) return;
+    cx.spawn(async (cx) => {
+      for (let i = 0; i < 30; i++) {
+        const made = panes().find((x) => x.mod === "tourist" && x.tab === tab && x.pane !== open?.pane);
+        if (made) { if (!made.zoomed) run("pane.zoom", { pane: made.pane }); return; }
+        await new Promise((done) => cx.timer.after(16, done));
+      }
+    });
   }
 
   render(cx) {
