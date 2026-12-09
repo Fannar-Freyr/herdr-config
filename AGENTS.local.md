@@ -239,6 +239,7 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
   (first) and Branch changes (`SCOPES`); the PR list starts loading when Tourist opens.
 - A saved tour is offered, not taken (`askSaved`: y opens it, n plans anew). q closes Tourist's pane
   (`closePane`) everywhere; opening Tourist always starts on step 1 (no resume of the last tour).
+- "Open in full screen" defaults on (turned on once via `tourist.full-default` in localStorage).
 - Quick summary (the default depth, key 0; branch, commit and PR only, `depthsFor`): `quick.js`
   inlines the diff (lockfiles and generated files only named, 40 KB a file, 80 KB in all so the prompt stays under ARG_MAX; over it, copilot reads a file with tools and takes minutes), and
   `quickPrompt` asks once with no tools (`COPILOT_QUICK`: medium effort, `--available-tools=`, no MCP

@@ -172,8 +172,10 @@ export default class Tourist extends View {
     this.threadInput = this.textBox("thread", "Reply on GitHub, then press enter to post", cx => this.postThreadReply(cx));
     // The settings panel: whether Tourist opens filling its tab, and a switch per shortcut key.
     // Opening it takes the keyboard from a text box.
-    this.shortcuts = new Shortcuts({ mod: "tourist", keys: SHORTCUTS, rebind: true, options: [{ id: "full", label: "Open in full screen" }], onOpen: () => this.leaveBox(),
+    this.shortcuts = new Shortcuts({ mod: "tourist", keys: SHORTCUTS, rebind: true, options: [{ id: "full", label: "Open in full screen", on: true }], onOpen: () => this.leaveBox(),
       onChange: (id, on) => { if (id === "full") setShared(FULL, on); } });
+    // LOCAL: full screen is on by default; turned on once for a setup that saved it off.
+    if (!checking() && !localStorage.getItem("tourist.full-default")) { this.shortcuts.setOption("full", true); localStorage.setItem("tourist.full-default", "1"); }
     if (!checking() && shared(FULL) !== this.shortcuts.option("full")) setShared(FULL, this.shortcuts.option("full"));
     this.handle = cx.focus_handle();
     // The pane isn't drawn yet, so focus again once it is.
