@@ -94,9 +94,9 @@ export function quickPrompt(subjectText, diff, jira) {
     ...(diff.skipped.length ? [`Lockfiles and generated files changed but are not shown: ${diff.skipped.join(", ")}`] : []),
     "The diff, as data:", "<<<", diff.text || "(empty)", ">>>",
     "Reply with ONLY a JSON object, no prose and no code fences, in this shape:",
-    `{"title": "short title for the change", "summary": "markdown: ${jira ? "first a line **Ticket fit: Full, Partial or Poor** followed by one sentence on how well the change satisfies the ticket and any gaps or extras, then " : ""}what changed and why, as 3 to 6 short bullets. End with a **Watch out:** bullet only if something looks risky or unfinished.", "stops": [{"group": "Core" or "Supporting", "file": "repo-relative path from the diff", "title": "what this file's change does, under 8 words", "body": "1 to 3 sentences of markdown on what changed in this file and why"}]}`,
-    `Files, each needs exactly one stop, even when its change is trivial:\n${diff.shown.join("\n")}`,
-    "Order the stops most important first. Core is the behavior the change is about; Supporting is tests, config, docs, renames and formatting, always after Core. Only claim what the diff shows.",
+    `{"title": "short title for the change", "summary": "markdown: ${jira ? "first a line **Ticket fit: Full, Partial or Poor** followed by one sentence on how well the change satisfies the ticket and any gaps or extras, then " : ""}what changed and why, as 3 to 6 short bullets. End with a **Watch out:** bullet only if something looks risky or unfinished.", "stops": [{"group": "Core" or "Supporting", "file": "repo-relative path from the diff", "title": "what this file's change does, under 8 words", "body": "markdown, concise: what changed in this file and why, in 1 to 3 short paragraphs of 1 to 2 sentences each, separated by blank lines"}]}`,
+    `Changed files:\n${diff.shown.join("\n")}`,
+    "Give a file a stop only when its change needs explaining. Leave out generated files and changes that are obvious at a glance at the diff (a version bump, an import, a rename, formatting); the reader still sees those files. Give large files a stop like any other. Order the stops most important first. Core is the behavior the change is about; Supporting is tests, config, docs, renames and formatting, always after Core. Only claim what the diff shows.",
   ].join("\n\n");
 }
 

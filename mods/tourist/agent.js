@@ -172,17 +172,28 @@ export class AgentSession {
     const ask = long
       ? shq(`Read the file ${guest(inFile)} and follow the instructions in it exactly. Reply only as it asks.`)
       : `"$(cat ${shq(guest(inFile))})"`;
-    const flags = ["-s", "--no-ask-user", "--no-color", `--session-id=${this.id}`,
+    // LOCAL: JSONL events instead of -s, so the reply comes with the session's AI credits;
+    // only replies and usage are kept (the deltas can pass readTextFile's 1 MiB limit).
+    const flags = ["--output-format=json", "--no-ask-user", "--no-color", `--session-id=${this.id}`,
       // LOCAL: a Quick summary's first ask runs without tools (a long prompt still needs to read its file).
       ...(this.quick && !long ? COPILOT_QUICK : [...COPILOT_MODEL, ...(this.write ? COPILOT_FIX_TOOLS : COPILOT_TOOLS)]), ...(long ? ["--add-dir", guest(dir)] : [])];
     // copilot is a node script: its own bin folder (nvm) has the node it needs.
     const bin = exe.includes("/") ? `PATH=${shq(exe.replace(/\/[^/]+$/, ""))}:"$PATH" ` : "";
-    const script = `${bin}${shq(exe)} -p ${ask} ${flags.map(shq).join(" ")} < /dev/null > ${shq(guest(outFile))} 2> ${shq(guest(errFile))}`;
+    const script = `${bin}${shq(exe)} -p ${ask} ${flags.map(shq).join(" ")} < /dev/null 2> ${shq(guest(errFile))} | grep -E '"type":"(assistant\\.message|session\\.usage_checkpoint)"' > ${shq(guest(outFile))} 2>> ${shq(guest(errFile))}`;
     const { argv } = await shell();
     await this.runJob(argv, script);
-    const text = ((await readTextFile(outFile)) ?? "").replace(/^\uFEFF/, "").trim();
+    const raw = ((await readTextFile(outFile)) ?? "").replace(/^\uFEFF/, "");
     const err = ((await readTextFile(errFile)) ?? "").trim();
     for (const f of [inFile, outFile, errFile, lastFile]) await fs.unlink(f).catch(() => {});
+    let text = "";
+    for (const line of raw.split(/\r?\n/)) {
+      let ev; try { ev = JSON.parse(line); } catch { continue; }
+      // A tool-using run can end on a short sign-off after the plan; keep the last reply that holds JSON.
+      const c = ev.type === "assistant.message" ? ev.data?.content?.trim() : "";
+      if (c && (c.includes("{") || !text.includes("{"))) text = c;
+      if (ev.type === "session.usage_checkpoint" && typeof ev.data?.totalNanoAiu === "number") this.credits = ev.data.totalNanoAiu / 1e9;
+    }
+    if (!text && raw.trim() && !raw.trimStart().startsWith("{")) text = raw.trim();
     if (!text) throw new Error((err || `${name} returned nothing.`).slice(-600));
     return text;
   }

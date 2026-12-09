@@ -4,7 +4,8 @@ import { newFileDiff } from "./git.js";
 
 // Lockfiles and build output: listed by name, never inlined.
 const SKIP = /(^|\/)(package-lock\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|uv\.lock|go\.sum)$|(^|\/)(dist|build|out|\.next|coverage)\/|\.min\.(js|css)$|\.snap$/;
-const PER_FILE = 12_000, TOTAL = 80_000;
+// The prompt goes on copilot's command line, which takes about 100 KB (agent.js ARG_MAX).
+const PER_FILE = 40_000, TOTAL = 80_000;
 
 async function run(args, root, on) {
   try { const r = await exec("git", args, { cwd: root, on }); return r.code === 0 ? r.stdout : ""; } catch { return ""; }

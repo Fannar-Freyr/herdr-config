@@ -422,6 +422,7 @@ export default class Tourist extends View {
     let jiraP = this.scope === "pr" ? loadJira(jiraKey(listed?.title, listed?.headRefName), this.on)
       : this.scope === "branch" ? loadJira(jiraKey("", this.git.branch), this.on) : Promise.resolve(null);
     const session = this.session = new AgentSession(this.agent, this.git.root, { quick });
+    const began = Date.now(); // LOCAL: shown at the end of the summary
     const gen = this.gen = (this.gen ?? 0) + 1;
     cx.spawn(async cx => {
       try {
@@ -483,7 +484,10 @@ export default class Tourist extends View {
         // A tour of a commit or PR that moved since (its saved-plan key changed) plans again instead.
         if (resume && (resume.savedKey ?? null) === (this.savedKey ?? null)) { plan = resume.plan; if (resume.agent === session.agent) session.id = resume.session; }
         else if (saved) { plan = saved.plan; plan.savedAt = saved.saved; if (saved.agent === session.agent) session.id = saved.session; }
-        if (!plan) { plan = parsePlan(await session.ask(prompt)); if (quick) plan.quick = true; if (jira) plan.jira = jira; }
+        if (!plan) {
+          plan = parsePlan(await session.ask(prompt)); if (quick) plan.quick = true; if (jira) plan.jira = jira;
+          plan.made = { seconds: Math.round((Date.now() - began) / 1000), credits: session.credits ?? null };
+        }
         session.quick = false; // LOCAL: follow-ups may read code again
         if (gen !== this.gen) return;
         this.plan = plan; this.phase = "tour"; this.show(resume ? Number(resume.idx) || 0 : 0, cx);

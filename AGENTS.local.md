@@ -236,12 +236,15 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
 - GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
   A PR tour leaves a `refs/tourist/pr-<n>` ref. The PR picker leaves out dependabot (`listPRs` `--search -author:app/dependabot`).
 - Quick summary (the default depth, key 0; branch, commit and PR only, `depthsFor`): `quick.js`
-  inlines the diff (lockfiles and generated files only named, 12 KB a file, 80 KB in all), and
+  inlines the diff (lockfiles and generated files only named, 40 KB a file, 80 KB in all so the prompt stays under ARG_MAX; over it, copilot reads a file with tools and takes minutes), and
   `quickPrompt` asks once with no tools (`COPILOT_QUICK`: medium effort, `--available-tools=`, no MCP
-  or repo instructions). The result has one stop per file, whole diff, summary on every file, and no Deeper or More technical buttons.
+  or repo instructions). The result has one stop per file that needs explaining (not generated or trivial), whole diff, summary on every file, and no Deeper or More technical buttons.
 - Jira (`jira.js`): the key in the PR title (after the gitmoji), else the branch, is read with
   `acli jira workitem view` while the PR loads. `withJira` adds it to every PR and branch prompt.
   The tour shows it as a clickable card; no key or acli means no ticket.
+- `askCopilot` uses `--output-format=json` (not `-s`) piped through `grep` for `assistant.message` and
+  `session.usage_checkpoint` lines only (raw deltas pass `readTextFile`'s 1 MiB cap). `plan.made` holds
+  seconds and AI credits, shown under the summary.
 
 ## Updating third-party mods (vendor/)
 
