@@ -244,7 +244,9 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
   The tour shows it as a clickable card; no key or acli means no ticket.
 - `askCopilot` uses `--output-format=json` (not `-s`) piped through `grep` for `assistant.message` and
   `session.usage_checkpoint` lines only (raw deltas pass `readTextFile`'s 1 MiB cap). `plan.made` holds
-  seconds and AI credits, shown under the summary.
+  seconds, AI credits and step times (PR, Jira, diff, agent), shown under the summary. A Quick plan with no
+  notes gets a "No note needed" stop per file. `loadPR` fetches alongside `gh pr view` when the list gave
+  the base branch, and caches the gh login per machine.
 
 ## Updating third-party mods (vendor/)
 

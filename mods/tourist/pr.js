@@ -54,12 +54,27 @@ export async function listPRs(root, on) {
  * One pull request, with its commits fetched into `refs/tourist/pr-<n>` and the
  * point where it left its base branch. Nothing is checked out.
  */
-export async function loadPR(root, on, number) {
+// LOCAL: the signed-in login, once per machine.
+const logins = new Map();
+const login = (root, on) => {
+  const k = on ?? "";
+  if (!logins.has(k)) logins.set(k, gh(["api", "user", "--jq", ".login"], { cwd: root, on }).then(s => s.trim(), () => { logins.delete(k); return ""; }));
+  return logins.get(k);
+};
+
+const fetchPR = (root, on, number, base) =>
+  exec("git", ["fetch", "--quiet", "origin", `+refs/pull/${number}/head:refs/tourist/pr-${number}`, base], { cwd: root, on, timeout: 120000 })
+    .catch(e => ({ code: -1, stderr: String(e?.message ?? e) }));
+
+/** LOCAL: `base` (from the PR list) lets the fetch run while gh reads the PR; the login is cached. */
+export async function loadPR(root, on, number, base = null) {
+  const meP = login(root, on);
+  const early = base ? fetchPR(root, on, number, base) : null;
   const repo = await repoName(root, on);
   const p = JSON.parse(await gh(["pr", "view", String(number), "-R", repo, "--json", VIEW_FIELDS], { cwd: root, on }));
   const run = args => git(args, { cwd: root, on });
-  const fetched = await exec("git", ["fetch", "--quiet", "origin", `+refs/pull/${p.number}/head:refs/tourist/pr-${p.number}`, p.baseRefName], { cwd: root, on, timeout: 120000 })
-    .catch(e => ({ code: -1, stderr: String(e?.message ?? e) }));
+  let fetched = early ? await early : null;
+  if (!fetched || fetched.code !== 0 || base !== p.baseRefName) fetched = await fetchPR(root, on, p.number, p.baseRefName);
   if (fetched.code !== 0) {
     const why = (fetched.stderr || fetched.stdout || "").trim().split("\n").filter(Boolean).slice(-2).join(" ");
     throw new Error(`Could not fetch PR #${p.number} from origin.${why ? ` ${why.slice(-300)}` : ""}`);
@@ -67,7 +82,7 @@ export async function loadPR(root, on, number) {
   const mergeBase = await run(["merge-base", `refs/remotes/origin/${p.baseRefName}`, p.headRefOid]);
   if (!mergeBase) throw new Error(`Could not find where PR #${p.number} left ${p.baseRefName}.`);
   // Yours when gh's signed-in account wrote it. Unknown counts as someone else's, so a fix is never offered by mistake.
-  const me = await gh(["api", "user", "--jq", ".login"], { cwd: root, on }).then(s => s.trim(), () => "");
+  const me = await meP;
   const author = p.author?.login ?? "";
   return {
     repo, number: p.number, title: p.title, body: p.body ?? "", url: p.url, author,

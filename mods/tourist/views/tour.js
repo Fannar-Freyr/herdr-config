@@ -75,7 +75,7 @@ export function tourView(v, t) {
       .child(div().text_size(11.5).font_semibold().text_color(t.accent).child(plan.quick ? "Summary" : "Tour summary"))
       .child(md(v, "summary", String(plan.summary)))
       .when(Boolean(plan.made), el => el.child(div().pt(2).text_size(11).text_color(t.dim)
-        .child(`Made in ${plan.made.seconds} s${plan.made.credits != null ? ` · ${plan.made.credits.toFixed(2)} AI credits` : ""}${plan.savedAt ? " · saved" : ""}`)))))
+        .child(`Made in ${plan.made.seconds} s${plan.made.steps?.length ? ` (${plan.made.steps.map(([n, t]) => `${n} ${t} s`).join(", ")})` : ""}${plan.made.credits != null ? ` · ${plan.made.credits.toFixed(2)} AI credits` : ""}${plan.savedAt ? " · saved" : ""}`)))))
     .when(!other && plan.quick, el => el.child(div().text_size(11.5).font_semibold().text_color(t.accent).child(s.file.split("/").pop())))
     .when(!other, el => el.child(md(v, `body-${v.idx}`, String(s.body ?? ""))))
     .when(Boolean(other) && noteList.length === 0 && !v.busy, el => el.child(div().text_size(12).text_color(t.dim)

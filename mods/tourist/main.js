@@ -422,15 +422,18 @@ export default class Tourist extends View {
     let jiraP = this.scope === "pr" ? loadJira(jiraKey(listed?.title, listed?.headRefName), this.on)
       : this.scope === "branch" ? loadJira(jiraKey("", this.git.branch), this.on) : Promise.resolve(null);
     const session = this.session = new AgentSession(this.agent, this.git.root, { quick });
-    const began = Date.now(); // LOCAL: shown at the end of the summary
+    const began = Date.now(); // LOCAL: shown at the end of the summary, with each step's time
+    let mark = began; const steps = [];
+    const lap = name => { const now = Date.now(); steps.push([name, Math.round((now - mark) / 100) / 10]); mark = now; };
     const gen = this.gen = (this.gen ?? 0) + 1;
     cx.spawn(async cx => {
       try {
-        let prompt, plan = null, head = null;
+        let prompt, plan = null, head = null, quickFiles = null;
         const feature = this.featureInput.value().trim();
         if (this.scope === "pr") {
           this.planNote = `Fetching PR #${this.prNumber}`; cx.notify();
-          const pr = await loadPR(this.git.root, this.on, this.prNumber);
+          const pr = await loadPR(this.git.root, this.on, this.prNumber, listed?.baseRefName);
+          lap("PR");
           if (gen !== this.gen) return;
           // A re-review tours only what changed in the PR's files since the commit you last reviewed.
           const last = this.since?.number === pr.number && this.pass === "since" && this.since.oid !== pr.headOid ? this.since : null;
@@ -466,14 +469,18 @@ export default class Tourist extends View {
           head = await git(["rev-parse", "HEAD"], { cwd: this.git.root, on: this.on });
           prompt = quick ? null : planPrompt(withJira(subject(this.scope, this.git, feature), await jiraP), this.depth);
         }
+        lap("prep");
         const jira = await jiraP;
+        lap("Jira");
         if (gen !== this.gen) return;
         if (quick) {
           this.planNote = "Reading the diff"; cx.notify();
           const diff = await quickDiff(this.scope, this.git, this.pr, this.on);
           if (gen !== this.gen) return;
+          lap("diff");
           if (!diff.files.length) throw new Error("There are no changes to summarise.");
           this.planNote = null;
+          quickFiles = diff.shown.length ? diff.shown : diff.files;
           prompt = quickPrompt(withJira(quickSubject(this.scope, this.git, this.pr), jira), diff, jira);
         }
         // The same tour of the same commit at the same depth was planned before: reuse it,
@@ -485,8 +492,11 @@ export default class Tourist extends View {
         if (resume && (resume.savedKey ?? null) === (this.savedKey ?? null)) { plan = resume.plan; if (resume.agent === session.agent) session.id = resume.session; }
         else if (saved) { plan = saved.plan; plan.savedAt = saved.saved; if (saved.agent === session.agent) session.id = saved.session; }
         if (!plan) {
-          plan = parsePlan(await session.ask(prompt)); if (quick) plan.quick = true; if (jira) plan.jira = jira;
-          plan.made = { seconds: Math.round((Date.now() - began) / 1000), credits: session.credits ?? null };
+          lap("lookup");
+          const reply = await session.ask(prompt);
+          lap("agent");
+          plan = parsePlan(reply, quickFiles); if (quick) plan.quick = true; if (jira) plan.jira = jira;
+          plan.made = { seconds: Math.round((Date.now() - began) / 1000), credits: session.credits ?? null, steps: steps.filter(([, t]) => t >= 0.5) };
         }
         session.quick = false; // LOCAL: follow-ups may read code again
         if (gen !== this.gen) return;

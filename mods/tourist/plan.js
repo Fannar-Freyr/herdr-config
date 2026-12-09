@@ -151,10 +151,12 @@ export function fixReplyPrompt(text) {
 }
 
 /** Pulls the JSON object out of the agent's reply, even with prose or fences around it. */
-export function parsePlan(text) {
+export function parsePlan(text, quickFiles = null) {
   const a = text.indexOf("{"), b = text.lastIndexOf("}");
   if (a < 0 || b < a) throw new Error("The agent did not return a tour plan.");
   const plan = JSON.parse(text.slice(a, b + 1));
+  // LOCAL: a Quick summary of only trivial files has no notes: show each file's diff without one.
+  if (quickFiles?.length && !(plan.stops?.length)) plan.stops = quickFiles.slice(0, 30).map(file => ({ group: "Core", file, title: "No note needed", body: "" }));
   if (!Array.isArray(plan.stops) || plan.stops.length === 0) throw new Error("The tour plan has no stops.");
   // LOCAL: a Quick summary's stops have no lines: they show the file's whole diff.
   for (const s of plan.stops) { s.file = String(s.file).replace(/\\/g, "/").replace(/^\.\//, ""); s.notes = []; if (!s.start) { s.start = 1; s.end = 999999; } }
