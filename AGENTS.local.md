@@ -55,6 +55,19 @@
   `herdr-app do pane.focus --pane <id>`.
 - Herdr's own sound and in-app toast are unchanged.
 
+## Status bar snail
+
+- `mods/my-status/snail.js` replaces the bar's middle spacer with a track (overflow hidden), where a snail crawls end to end.
+  - It moves at 13 px/s, eases out over the last 22 px, rests 1.6 s, turns, then waits 0.5 s.
+  - Each leg is a native `left` transition with one timer per leg. `gen` drops stale timers, and `here()` estimates the position mid-leg.
+- The snail and its 9-drop trail are separate absolute elements. The trail's id is keyed by direction so it doesn't slide across on a turn.
+- SVGs:
+  - The body (`muted`) and the shell (`ansi3`) are tinted separately; `-right` files mirror the `-left` ones.
+  - `speech-tail-*.svg` is the bubble notch.
+- Interaction:
+  - Hover pauses it and stops the bob. After 1.2 s it shows a random line from `SAYS` in a bubble: `ansi15` background, `ansi0` text.
+  - Click turns it; dragging moves it (window mouse move and up on the track).
+
 ## Space layout profiles
 
 - `space-layouts.json` (here): `{ default, profiles: { name: tree } }`. Containers

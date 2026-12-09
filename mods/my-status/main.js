@@ -6,6 +6,7 @@ import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
 import { PullRequest } from "./pr.js";
 import { openPrompt } from "./prompt.js";
+import { Snail } from "./snail.js";
 
 // What a machine is called on screen; its real name (for hc and addresses) stays.
 const machineLabel = (m) => ({ localhost: "WSL" })[m] ?? m;
@@ -23,6 +24,7 @@ export default class WorkspaceStatus extends View {
     this.reads = new Map();
     this.agentDirs = new AgentDirs();
     this.pr = new PullRequest();
+    this.snail = new Snail();
     // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
     this.chip = null; this.chipSeq = 0;
     this.fx = {}; this.fxSeq = 0;
@@ -228,7 +230,7 @@ export default class WorkspaceStatus extends View {
         .child(label("branch", branch))
         .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
         .when(Boolean(this.chip), el => el.child(this.prChips(t)))))
-      .child(div().flex_1())
+      .child(this.snail.view(t, cx))
       .child(div().id("palette").text_color(t.dim).cursor_pointer().hover(s => s.text_color(t.muted))
         .on_click(() => (keys().some((k) => k.action === PALETTE) ? run("mod.open", { name: "palette" }) : run("app.palette")))
         .child(this.hint()));
