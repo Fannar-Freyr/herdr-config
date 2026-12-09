@@ -9,7 +9,7 @@
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
+import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
 
 // my-status builds the space with the default space layout profile (space-layouts.js).
 function newSpaceWithLayout(args) {
@@ -87,6 +87,27 @@ const GRADIENT = new Set(["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"])
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
 
 // A space speaks up only when something in it needs you.
+// The URL of the dev server (mods/ports) running in this place's worktree: a live terminal
+// labelled devserver=<top> once it has found its URL (devserver.url).
+function devUrl(g) {
+  if (!g?.top) return null;
+  const mine = (a) => (g.on ? a.startsWith(`${g.on}/`) : !a.includes("/"));
+  return terminals().find((x) => x.labels?.devserver === g.top && x.state === "live" && mine(x.address) && x.labels["devserver.url"])
+    ?.labels["devserver.url"] ?? null;
+}
+
+const tint = (c, a) => c + Math.round(a * 255).toString(16).padStart(2, "0");
+
+// Open-server button (the port is in the tooltip); a click opens the server without selecting the space.
+function portBadge(id, url, t) {
+  return h_flex().id(`port-${id}`).flex_none().size(18).justify_center().items_center().rounded(9)
+    .bg(tint(t.ansi2.slice(0, 7), 0.14)).text_color(t.ansi2)
+    .hover((s) => s.bg(tint(t.ansi2.slice(0, 7), 0.26))).tooltip(`Open ${url}`)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); })
+    .child(svg("mods/my-spaces/open.svg").size(10).flex_none());
+}
+
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
@@ -323,7 +344,7 @@ export default class Spaces extends View {
       );
       const name = repoName(repo);
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), on, top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -649,7 +670,8 @@ export default class Spaces extends View {
           .child(spaceMark(t, w, fill, on ? t.selected : this.hoverRow === w.id ? t.hover : null))
           .child(v_flex().flex_1().min_w(0)
             .child(div().truncate().text_color(t.foreground).child(w.name))
-            .when(Boolean(line), (el) => el.child(line))),
+            .when(Boolean(line), (el) => el.child(line)))
+          .when(Boolean(devUrl(g)), (el) => el.child(portBadge(w.id, devUrl(g), t))),
       );
   }
 
