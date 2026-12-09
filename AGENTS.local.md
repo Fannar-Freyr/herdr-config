@@ -234,7 +234,9 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
 - WSL mode (`wsl.js`): `exec` runs in the distro, so Windows paths go through `guest()`,
   worktrees live in `~/.local/share/tourist/worktrees`, URLs open with `explorer.exe`.
 - GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
-  A PR tour leaves a `refs/tourist/pr-<n>` ref. The PR picker leaves out dependabot (`listPRs` `--search -author:app/dependabot`).
+  A PR tour leaves a `refs/tourist/pr-<n>` ref. The PR picker leaves out dependabot (`listPRs` `--search -author:app/dependabot`),
+  shows gitmoji from a parallel GraphQL `titleHTML` read and colours +/− counts. Step 1 offers only Pull request
+  (first) and Branch changes (`SCOPES`); the PR list starts loading when Tourist opens.
 - Quick summary (the default depth, key 0; branch, commit and PR only, `depthsFor`): `quick.js`
   inlines the diff (lockfiles and generated files only named, 40 KB a file, 80 KB in all so the prompt stays under ARG_MAX; over it, copilot reads a file with tools and takes minutes), and
   `quickPrompt` asks once with no tools (`COPILOT_QUICK`: medium effort, `--available-tools=`, no MCP
