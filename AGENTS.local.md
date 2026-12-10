@@ -34,8 +34,7 @@
   with `base: "default"`: it runs `git fetch <remote>`, then
   `git worktree add --no-track -b <branch> <path> <remote>/<default>` (origin/HEAD,
   else origin/main or origin/master). Without `base`, it behaves like the shipped mod
-  (branches from the checkout's HEAD). Herdr's right-click "New worktree" still uses
-  the shipped mod.
+  (branches from the checkout's HEAD). The space right-click menu uses it too (via my-menu).
 - Agent status badge: each space mark (`spaceMark` in `main.js`) is a plain 16 px disc with no
   letter or emoji. While an agent works, waits or is done, a 6 px status dot sits on the upper
   right inside a 9 px halo of the row's background: `t.background`, then `t.selected` or `t.hover`
