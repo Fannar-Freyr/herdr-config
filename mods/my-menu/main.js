@@ -160,7 +160,7 @@ export default class Menu extends View {
     const it = items(props(), this.git)[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") openOverlay({ mod: "my-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460, height: 270 } : { width: 440, height: 260 }), props: it[2] }); // LOCAL: my-worktree
+    if (it[1] === "worktree") openOverlay({ mod: "my-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460, height: 270 } : { width: 460, height: 340 }), props: it[2] }); // LOCAL: my-worktree
     else run(it[1], it[2]);
   }
 

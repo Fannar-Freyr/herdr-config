@@ -573,7 +573,7 @@ export default class Spaces extends View {
       ? newSpaceWithLayout({ folder: group.folder, machine: group.machine ?? "" })
       : run("space.new", { folder: group.folder, machine: group.machine ?? "" })))];
     if (group.repo) items.push(item("worktree", "git-branch", "New worktree", () => openOverlay({
-      mod: "my-worktree", kind: "dialog", width: 440, height: 260,
+      mod: "my-worktree", kind: "dialog", width: 460, height: 340,
       props: { folder: group.folder, machine: group.machine ?? null, action: "new", base: "default", layout: true },
     })));
     return div().id(`${id}-menu`).flex_none().on_click((_e, cx) => cx.stop_propagation())

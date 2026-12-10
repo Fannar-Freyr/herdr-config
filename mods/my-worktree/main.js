@@ -416,16 +416,16 @@ export default class Worktree extends View {
     const kbd = (k, c) => div().px(4).rounded(3).text_size(10).text_color(c).child(k);
     const cancel = h_flex().id("wt-cancel").h(30).px(12).gap(6).items_center().rounded(6).cursor_pointer()
       .border(1).border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
-      .on_click(() => closeOverlay(props()?.overlay))
+      .on_click(() => this.close())
       .child(blocked ? "Close" : "Cancel").child(kbd("Esc", t.dim));
-    const fill = danger ? t.ansi1 : t.solid;
+    const fill = danger ? t.ansi1 : t.accent;
     const go = h_flex().id("wt-go").h(30).px(12).gap(6).items_center().rounded(6).font_semibold()
-      .bg(fill).text_color(danger ? "#ffffff" : t.solid_foreground)
+      .bg(fill).text_color(danger ? "#ffffff" : t.accent_foreground)
       .when(this.busy || checking, (el) => el.opacity(0.6))
       .when(!this.busy && !checking, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.go(cx)))
       .when(this.busy || checking, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
       .child(checking ? "Checking…" : this.busy ? (danger ? "Removing…" : "Creating…") : label)
-      .when(!this.busy && !checking, (el) => el.child(kbd("↵", danger ? "#ffffffb0" : t.solid_foreground)));
+      .when(!this.busy && !checking, (el) => el.child(kbd("↵", danger ? "#ffffffb0" : t.accent_foreground)));
     return h_flex().justify_end().gap(8).text_size(12.5).child(cancel).when(!blocked, (el) => el.child(go));
   }
 
@@ -462,61 +462,54 @@ export default class Worktree extends View {
       .child(this.footer(t, "Remove", true, blocked, checking));
   }
 
-  render(cx) {
-    const t = theme();
-    if (this.opening) return this.renderOpen(t);
-    if (props()?.action === "remove") return this.renderRemove(t);
-    const remove = props()?.action === "remove";
-    const s = this.space();
+  // Icon in a tinted circle, a title and a muted line under it.
+  heading(t, icon, color, title, sub) {
+    return h_flex().gap(12).items_center()
+      .child(div().size(36).flex_none().rounded(18).bg(color.slice(0, 7) + "26").flex().items_center().justify_center()
+        .child(svg(`mods/my-worktree/${icon}.svg`).size(17).text_color(color)))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().font_semibold().text_size(14).text_color(t.foreground).child(title))
+        .child(div().truncate().text_color(t.muted).child(sub)));
+  }
+
+  renderNew(t) {
     const r = this.repo;
-    const title = remove ? `Remove worktree ${s?.name ?? ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
-    const detail =
-      r === undefined
-        ? "…"
-        : r === null
-          ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
-          : remove
-            ? !r.linked
-              ? "This is the repository's main checkout, not a worktree."
-              : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
-            : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from ${props()?.base === "default" ? (this.base ? `${this.base.ref} (fetched first)` : "the remote's default branch, but this repository has no remote") : "here"}.`;
-    const blocked = !r || (remove && !r.linked);
+    const branch = this.text.trim();
+    const mono = String(settings().font_family ?? "JetBrains Mono");
+    const fact = (icon, label, value, isMono) => h_flex().gap(8).items_start()
+      .child(svg(`mods/my-worktree/${icon}.svg`).size(13).flex_none().mt(2).text_color(t.dim))
+      .child(div().w(62).flex_none().text_color(t.dim).child(label))
+      .child(div().flex_1().min_w(0).text_color(t.foreground).when(isMono, (el) => el.font_family(mono).text_size(11.5)).child(value));
+    const from = props()?.base === "default"
+      ? (this.base ? `${this.base.ref}, fetched first` : r ? "the remote's default branch (no remote found)" : "…")
+      : "this checkout's HEAD";
+    const where = r && this.root ? `${tilde(this.root, this.userHome)}/${r.name}/${branch ? slug(branch) : "…"}` : "…";
+    const warn = (text) => h_flex().gap(7).items_start().px(10).py(7).rounded(6).bg(t.ansi1.slice(0, 7) + "1f").text_color(t.ansi1)
+      .child(svg("mods/my-worktree/alert.svg").size(13).flex_none().mt(2)).child(div().flex_1().min_w(0).child(text));
     return v_flex()
       .id("worktree")
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
-      .size_full()
-      .p(16)
-      .gap(10)
-      .bg(t.popover)
-      .text_size(13)
-      .child(div().font_semibold().text_color(t.foreground).child(title))
-      .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
-      .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
-      .when(remove && this.unpushed.length > 0, (el) => el.child(div().text_color(t.blocked).child(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
-      .when(!remove && !blocked, (el) =>
-        el.child(
-          Input.new(this.input)
-            .h(32)
-            .px(10)
-            .items_center()
-            .rounded(6)
-            .border(1)
-            .border_color(this.inputFocused ? t.accent : t.input)
-            .bg(t.background)
-            .text_color(t.foreground),
-        ),
-      )
-      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+      .size_full().p(18).gap(12).bg(t.popover).text_size(13)
+      .child(this.heading(t, "git-branch", t.accent, "New worktree", r ? r.name : r === null ? "" : "…"))
+      .when(r === null, (el) => el.child(warn(`${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`)))
+      .when(r !== null, (el) => el
+        .child(Input.new(this.input).h(34).px(10).items_center().rounded(6).border(1)
+          .border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
+        .child(v_flex().gap(6).px(10).py(8).rounded(6).bg(t.background).border(1).border_color(t.border).text_size(12)
+          .child(fact("folder", "Folder", where, true))
+          .child(fact("git-branch", "From", from, false))
+          .child(fact("layers", "Space", branch ? spaceName(branch) : "…", false)))
+        .child(div().text_size(11.5).text_color(t.dim).child("An existing branch is checked out instead of branching.")))
+      .when(Boolean(this.error), (el) => el.child(warn(this.error)))
       .child(div().flex_1())
-      .child(
-        h_flex()
-          .justify_end()
-          .text_size(11)
-          .text_color(t.dim)
-          .gap(6)
-          .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
-          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel" : "↵ create · esc cancel"),
-      );
+      .child(this.footer(t, "Create", false, !r));
+  }
+
+  render(cx) {
+    const t = theme();
+    if (this.opening) return this.renderOpen(t);
+    if (props()?.action === "remove") return this.renderRemove(t);
+    return this.renderNew(t);
   }
 }
