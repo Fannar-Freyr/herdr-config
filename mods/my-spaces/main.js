@@ -9,6 +9,7 @@
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
+import * as dev from "./dev.js";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
 
 // my-status builds the space with the default space layout profile (space-layouts.js).
@@ -86,28 +87,27 @@ const GRADIENT = new Set(["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"])
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
 
+const tint = (c, a) => c.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0");
+
+// Dev server controls on a row (dev.js). Presses on them stop at the control, so they neither
+// select nor drag the row.
+const DEV_ICON = (name) => `mods/my-spaces/dev/${name}.svg`;
+// What a yes/no question from a start script is called on the row.
+const askLabel = (q) => (/remote swagger and generate new API files/i.test(q) ? "Generate API files?" : "asks");
+const stopPress = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+function devButton(id, icon, color, tip, act, t, size = 11, rest = color) {
+  return stopPress(div().id(id).flex_none().size(20).flex().items_center().justify_center().rounded(5)
+    .text_color(rest).hover((s) => s.bg(tint(color, 0.16)).text_color(color)).tooltip(tip))
+    .on_click((_e, cx) => { cx.stop_propagation(); act(cx); })
+    .child(svg(DEV_ICON(icon)).size(size).flex_none());
+}
+function devChip(id, text, color, tip, act) {
+  return stopPress(div().id(id).flex_none().h(16).px(5).flex().items_center().justify_center().rounded(4)
+    .text_size(10.5).font_semibold().text_color(color).bg(tint(color, 0.14)).hover((s) => s.bg(tint(color, 0.28))).tooltip(tip))
+    .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(text);
+}
+
 // A space speaks up only when something in it needs you.
-// The URL of the dev server (mods/ports) running in this place's worktree: a live terminal
-// labelled devserver=<top> once it has found its URL (devserver.url).
-function devUrl(g) {
-  if (!g?.top) return null;
-  const mine = (a) => (g.on ? a.startsWith(`${g.on}/`) : !a.includes("/"));
-  return terminals().find((x) => x.labels?.devserver === g.top && x.state === "live" && mine(x.address) && x.labels["devserver.url"])
-    ?.labels["devserver.url"] ?? null;
-}
-
-const tint = (c, a) => c + Math.round(a * 255).toString(16).padStart(2, "0");
-
-// Open-server button (the port is in the tooltip); a click opens the server without selecting the space.
-function portBadge(id, url, t) {
-  return h_flex().id(`port-${id}`).flex_none().size(18).justify_center().items_center().rounded(9)
-    .bg(tint(t.ansi2.slice(0, 7), 0.14)).text_color(t.ansi2)
-    .hover((s) => s.bg(tint(t.ansi2.slice(0, 7), 0.26))).tooltip(`Open ${url}`)
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); })
-    .child(svg("mods/my-spaces/open.svg").size(10).flex_none());
-}
-
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
@@ -431,7 +431,7 @@ export default class Spaces extends View {
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
+  grouped(t, collapsed, cx) {
     const rows = this.ordered();
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -446,7 +446,7 @@ export default class Spaces extends View {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      const { items, active } = this.withGroups(rows, t, collapsed);
+      const { items, active } = this.withGroups(rows, t, collapsed, cx);
       this.activeAt = active;
       return items;
     }
@@ -507,7 +507,7 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const listed = folded ? { items: [], active: -1 } : this.withGroups(mine, t, collapsed);
+      const listed = folded ? { items: [], active: -1 } : this.withGroups(mine, t, collapsed, cx);
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? listed.items : [loading(m) ? loadingRow(m) : cell(empty)])];
       const first = listed.active;
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
@@ -518,44 +518,58 @@ export default class Spaces extends View {
 
   // A group's rows under its header (the rail lists spaces alone), and where the
   // active space is among them: its header's place when its group is folded.
-  withGroups(rows, t, collapsed) {
+  withGroups(rows, t, collapsed, cx) {
     if (collapsed) return { items: rows.map((r) => this.compact(r, t)), active: rows.findIndex((r) => r.w.active) };
     const items = [];
     let active = -1, header = -1;
     for (const [n, r] of rows.entries()) {
       if (n === 0 || rows[n - 1].group.key !== r.group.key) {
         header = items.length;
-        items.push(this.groupHeader(r.group, rows.filter((k) => k.group.key === r.group.key), t));
+        items.push(this.groupHeader(r.group, rows.filter((k) => k.group.key === r.group.key), t, cx));
       }
       if (this.foldedGroups.has(r.group.key)) {
         if (r.w.active) active = header;
         continue;
       }
       if (r.w.active) active = items.length;
-      items.push(this.row(r, t));
+      items.push(this.row(r, t, cx));
     }
     return { items, active };
   }
 
   // A repo's or folder's row: click folds it (chevron on the right), right-click opens its new-space menu.
-  groupHeader(group, members, t) {
-    const folded = this.foldedGroups.has(group.key);
+  groupHeader(group, members, t, cx) {
+    const on = group.machine ?? null;
+    // A repo's primary checkout runs its dev server from here, as ports' "main" row did.
+    const d = group.repo && group.folder ? dev.look(group.folder, on, cx) : null;
+    const shows = d && d.state !== "none";
+    const folded = this.foldedGroups.has(group.key), hovered = this.hoverGroup === group.key;
     const id = `group-${[...group.key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`;
     const fold = (open) => {
       open ? this.foldedGroups.delete(group.key) : this.foldedGroups.add(group.key);
       localStorage.setItem("groups.folded", JSON.stringify([...this.foldedGroups]));
     };
+    const line = shows ? this.devLine(id, d, group.folder, on, t) : null;
     return h_flex().id(id).h(26).flex_none().mt(4).pl(8).pr(8).gap(6).items_center().rounded(6)
       .text_size(12.5).font_semibold().text_color(members.some((r) => r.w.active) ? t.foreground : t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .when(this.groupMenu === group.key, (el) => el.bg(t.hover))
       .on_click((_e, cx) => { fold(folded); cx.notify(); })
       .on_mouse_down("right", (_e, cx) => { this.groupMenu = group.key; cx.notify(); })
-      .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().tooltip(group.folder || "~").child(group.label))
-      .when(folded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(members.length))))
-      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
+      .child(div().size(13).flex_none().flex().items_center().justify_center().text_color(t.dim).child(
+        hovered ? svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()
+        : folded ? div().text_size(11).child(String(members.length))
+        : svg("mods/workspace-chrome/folder.svg").size(13).flex_none()))
+      .on_hover((hovered, cx) => {
+        const next = hovered ? group.key : this.hoverGroup === group.key ? null : this.hoverGroup;
+        if (next !== this.hoverGroup) { this.hoverGroup = next; cx.notify(); }
+      })
+      // A dev server's status or question stands in for the folder name while it has one.
+      .child(line ?? div().min_w(0).truncate().tooltip(group.folder || "~").child(group.label))
+      .child(div().flex_1())
+      .when(Boolean(shows), (el) => el.child(this.devControls(id, d, group.folder, on, group.label, t, { hover: hovered, main: true })))
       .child(this.groupMenuButton(group, id, fold, t));
+    return head;
   }
 
   // The group's menu, opened by a right-click on its header and anchored to an empty spot at
@@ -576,7 +590,8 @@ export default class Spaces extends View {
       mod: "my-worktree", kind: "dialog", width: 460, height: 340,
       props: { folder: group.folder, machine: group.machine ?? null, action: "new", base: "default", layout: true },
     })));
-    return div().id(`${id}-menu`).flex_none().on_click((_e, cx) => cx.stop_propagation())
+    // -6: the header's gap before this zero-width anchor would push its right end in.
+    return div().id(`${id}-menu`).flex_none().ml(-6).on_click((_e, cx) => cx.stop_propagation())
       .child(Popover.new(`${id}-pop`).anchor("top_right").open(open)
         .on_open_change((value, cx) => { this.groupMenu = value ? group.key : null; cx.notify(); })
         .trigger(div().id(`${id}-new`).w(0).h(20))
@@ -610,13 +625,15 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g }, t) {
+  row({ w, i, g }, t, cx) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (GRADIENT.has(color) ? { image: `mods/my-spaces/marks/${color}.svg` } : MARK[color] ?? t[color]);
-    const line = g ? this.gitLine(g, w.name, t) : null;
+    // The primary checkout's server belongs to the repo header (groupHeader).
+    const d = g?.top && g.linked ? dev.look(g.top, g.on ?? null, cx) : null;
+    const line = (d && this.devLine(w.id, d, g.top, g.on ?? null, t)) ?? (g ? this.gitLine(g, w.name, t) : null);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -671,8 +688,53 @@ export default class Spaces extends View {
           .child(v_flex().flex_1().min_w(0)
             .child(div().truncate().text_color(t.foreground).child(w.name))
             .when(Boolean(line), (el) => el.child(line)))
-          .when(Boolean(devUrl(g)), (el) => el.child(portBadge(w.id, devUrl(g), t))),
+          .when(Boolean(d), (el) => el.child(this.devControls(w.id, d, g.top, g.on ?? null, w.name, t, { hover: this.hoverRow === w.id }))),
       );
+  }
+
+  // What a dev server says under a row or a repo header while it needs a word: starting, a
+  // question (yes/no), a pull, an exit. Null when it has nothing to say.
+  devLine(id, d, top, on, t) {
+    const text = (s, c) => div().min_w(0).truncate().text_color(c).child(s);
+    const line = h_flex().id(`dev-line-${id}`).min_w(0).gap(4).items_center().text_size(11.5).font_normal();
+    if (d.behind) return line
+      .child(text(`${d.behind} behind \u00b7 pull?`, t.ansi3))
+      .child(devChip(`dev-pull-y-${id}`, "yes", t.ansi2, `Pull ${d.behind} commit${d.behind === 1 ? "" : "s"}, then start`, (cx) => dev.pull(top, on, cx)))
+      .child(devChip(`dev-pull-n-${id}`, "no", t.ansi1, "Start without pulling", (cx) => dev.skipPull(top, on, cx)));
+    if (d.question) return line.tooltip(d.question)
+      .child(text(d.yn ? askLabel(d.question) : "needs an answer", t.ansi3))
+      .when(d.yn, (el) => el
+        .child(devChip(`dev-ask-y-${id}`, "yes", t.ansi2, `Answer y: ${d.question}`, (cx) => dev.answer(d.srv.address, "y", cx)))
+        .child(devChip(`dev-ask-n-${id}`, "no", t.ansi1, `Answer n: ${d.question}`, (cx) => dev.answer(d.srv.address, "n", cx))));
+    if (d.state === "starting") return line.child(text(`${d.note}\u2026`, t.dim).loop("opacity", { from: 0.45, to: 1, period: 1400 }));
+    if (d.state === "exited") return line.tooltip(d.err).child(text(d.err, t.ansi1));
+    return null;
+  }
+
+  // A dev server's controls: the orbit while it starts, and on hover output, ■ while live or ▶
+  // when it can start; the port pill while it runs. `main`: ▶ fetches first and asks to pull
+  // (the primary checkout, on its repo header).
+  devControls(id, d, top, on, name, t, { hover, main }) {
+    const live = d.srv?.state === "live", can = (d.state === "stopped" || d.state === "exited") && Boolean(d.script);
+    const tip = `Run "${d.script ?? "start"}" in ${base(top)}`;
+    return h_flex().flex_none().gap(1).items_center().font_normal()
+      .when(d.state === "starting" && !(hover && live), (el) => el.child(svg(DEV_ICON("orbit")).size(12).mx(4).flex_none().text_color(t.ansi4).spin(1100)))
+      .when(hover && Boolean(d.srv), (el) => el.child(devButton(`dev-out-${id}`, "output", t.accent, "Show its output", () => this.devOutput(d.srv.address, name), t, 12, t.dim)))
+      .when(hover && live, (el) => el.child(devButton(`dev-stop-${id}`, "stop", t.ansi1, "Stop the dev server", (cx) => dev.stop(d.srv.address, cx), t, 9)))
+      .when(hover && !live && can, (el) => el.child(
+        devButton(`dev-start-${id}`, "play", t.ansi2, tip, (cx) => (main ? dev.startMain(top, on, cx) : dev.start(top, on, cx)), t, 10)))
+      .when(d.state === "running", (el) => el.child(stopPress(h_flex().id(`dev-port-${id}`).flex_none().h(18).pl(6).pr(5).ml(2).gap(3).items_center().rounded(9)
+        .bg(tint(t.ansi2, 0.14)).text_color(t.ansi2).text_size(10.5).font_semibold()
+        .hover((s) => s.bg(tint(t.ansi2, 0.26))).tooltip(`Open ${d.url}`))
+        .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(d.url); })
+        .child(d.port).child(svg(DEV_ICON("open")).size(9).flex_none())));
+  }
+
+  // The server's output in a window, with the ports mod's title bar.
+  devOutput(addr, name) {
+    openOverlay({ kind: "window", key: `dev-output-${addr}`, width: 800, height: 350, layout: { type: "column", children: [
+      { type: "block", size: { px: 30 }, content: { mod: "ports", props: { bar: addr, title: name } } },
+      { type: "block", content: { terminal: addr } }] } });
   }
 
   compact({ w, i }, t) {
@@ -691,7 +753,7 @@ export default class Spaces extends View {
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -706,7 +768,7 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    const list = this.grouped(t, collapsed);
+    const list = this.grouped(t, collapsed, cx);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {

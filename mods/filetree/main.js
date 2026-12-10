@@ -21,6 +21,8 @@ const TICK = 1500, HERE_EVERY = 15000, THERE_EVERY = 8000;
 const READ_REVEAL = 12, SEARCH_REVEAL = 60;
 const PRUNE = [".git", "node_modules", "target", ".venv", "__pycache__", "dist", ".next"];
 const HOME_PRUNE = ["Library", "AppData", ".Trash"];
+const WINDOW_KEY = "filetree-editor";
+let editorWindow = null; // LOCAL: the open editor window's overlay id (module-level, so it resets on restart)
 const DEFAULTS = { activity: "reads and writes", follow: true, column: "date", open: "preview", vscode: "code" };
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie): the folder
 // watch would see it, and every refresh would start the next one.
@@ -321,6 +323,8 @@ export default class FileTree extends View {
   init(_props, cx) {
     this.menu = props()?.menu ?? null;
     if (this.menu) return;
+    this.bar = props()?.bar === true;
+    if (this.bar) return;
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.config = { ...DEFAULTS };
@@ -826,10 +830,12 @@ export default class FileTree extends View {
     if (!inRender) cx.notify();
   }
 
-  // Double-click and Enter: config.json's "open". "preview" shows it here; "" the default
+  // Double-click and Enter: config.json's "open". "preview" shows it here; "window" (LOCAL) a
+  // file-editor window; "" the default
   // app; anything else is a command with {path} and {dir}, run without a shell.
   openFile(rel, cx) {
     const how = String(this.config.open ?? "preview").trim(), abs = join(this.root, rel);
+    if (how === "window") { this.openWindow(abs); return; }
     if (how === "preview" || this.on) { this.show(rel, cx); return; }
     cx.spawn(async (cx) => {
       try {
@@ -844,6 +850,30 @@ export default class FileTree extends View {
       cx.notify();
     });
   }
+
+  // LOCAL: open "window": one Herdr window (this mod as its title bar, then file-editor) that
+  // every filetree shares; each file opens as a tab in it through file-editor.open.
+  openWindow(abs) {
+    if (!editorWindow) {
+      editorWindow = openOverlay({ kind: "window", key: WINDOW_KEY, width: 0.7, height: 0.8, layout: { type: "column", children: [
+        { type: "block", size: { px: 30 }, content: { mod: NAME, props: { bar: true } } },
+        { type: "block", content: { mod: "file-editor", props: { tab: WINDOW_KEY, window: true } } }] } });
+    }
+    setShared("file-editor.open", { tab: WINDOW_KEY, path: abs, on: this.on ?? null, at: Date.now() });
+  }
+
+  renderBar() {
+    const t = theme();
+    return h_flex().id("ft-win-bar").size_full().pl(10).pr(4).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
+      .child(svg(ICON("file")).size(13).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_medium().child("Files"))
+      .child(div().id("ft-win-close").flex_none().size(22).flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => closeOverlay(props().overlay)).child("✕"));
+  }
+
+  async close() { if (this.bar) editorWindow = null; }
 
   openMenu(rel, dir) {
     const abs = join(this.root, rel);
@@ -1035,6 +1065,7 @@ export default class FileTree extends View {
 
   render(cx) {
     if (this.menu) return this.renderMenu(cx);
+    if (this.bar) return this.renderBar();
     this.sync(cx);
     const req = shared(`${NAME}.preview`);
     if (req && req.n !== this.seenPreview) { this.seenPreview = req.n; if (req.root === this.root) this.show(req.rel, cx, true); }

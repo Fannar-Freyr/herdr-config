@@ -2109,6 +2109,8 @@ export default class FileEditor extends View {
       })
       .on_window_mouse_move((e, cx) => this.pointer(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.released(cx))
+      // LOCAL: in a window (filetree's, props.window), presses stay here instead of dragging it.
+      .when(props()?.window === true, el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
       .child((down ? v_flex() : h_flex()).size_full().min_h(0).items_stretch().children(this.sides.map(part)))
       // The line between the sides, to drag: over them, a few px into the second. Twice
       // pressed, they share the pane evenly.

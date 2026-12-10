@@ -2,6 +2,6 @@
   "activity": "reads and writes",
   "follow": true,
   "column": "date",
-  "open": "preview",
+  "open": "window",
   "vscode": "code"
 }
