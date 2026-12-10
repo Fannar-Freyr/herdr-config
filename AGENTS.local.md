@@ -27,6 +27,8 @@
   (`space.new` in the group's folder) and, for git repos only, "New worktree". Left-click
   folds; the fold chevron sits at the header's right end. Spaces under a group are indented
   `GROUP_INDENT` = 4 px.
+- Space right-click menu: my-spaces opens `mods/my-menu` (a `mod.clone` of the shipped `menu`); its only LOCAL change opens `my-worktree` (not the shipped `worktree`) for New/Open/Remove worktree (remove dialog 460×270).
+- my-worktree Remove dialog (`renderRemove`): red trash badge, the folder in a mono box, red warning boxes, Cancel (Esc) / red Remove (↵) buttons (`footer`). The folder shows as soon as `repoOf` returns (`shownRepo`); `git status` and the submodule check run in parallel and Remove shows "Checking…" until they finish.
 - my-worktree names each new worktree space after its branch (`spaceName`): it drops any `prefix/` and turns kebab case into words, capitalising the first. For example, `ACQ-2689/kanban-to-program` becomes "Kanban to program". Nesting under the repo comes from git, not the name.
 - "New worktree" opens `mods/my-worktree` (a clone of the shipped worktree mod)
   with `base: "default"`: it runs `git fetch <remote>`, then

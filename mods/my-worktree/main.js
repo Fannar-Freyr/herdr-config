@@ -4,7 +4,7 @@
 // (origin/main, fetched first, not tracked) instead of the checkout's HEAD.
 // { layout: true }: the new space gets the default space layout profile (my-status).
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, settings, readTextFile, shared, setShared } from "herdr";
 
@@ -201,8 +201,15 @@ export default class Worktree extends View {
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
         if (repo && props().action === "remove") {
-          this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
-          this.unpushed = (await submodules(repo.top, this.on)).unpushed;
+          // LOCAL: show the folder at once; the checks run together, Remove waits for them.
+          this.shownRepo = repo;
+          cx.notify();
+          const [status, subs] = await Promise.all([
+            git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on),
+            submodules(repo.top, this.on),
+          ]);
+          this.dirty = status.out !== "";
+          this.unpushed = subs.unpushed;
         }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
         if (repo && props()?.base === "default") this.base = await defaultBase(repo.top, this.on);
@@ -404,9 +411,61 @@ export default class Worktree extends View {
       .child(h_flex().justify_end().text_size(11).text_color(t.dim).child("\u2191\u2193 choose \u00b7 \u21b5 open \u00b7 esc close"));
   }
 
+  // Cancel and the action as buttons; Esc and Enter still work.
+  footer(t, label, danger, blocked, checking = false) {
+    const kbd = (k, c) => div().px(4).rounded(3).text_size(10).text_color(c).child(k);
+    const cancel = h_flex().id("wt-cancel").h(30).px(12).gap(6).items_center().rounded(6).cursor_pointer()
+      .border(1).border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .on_click(() => closeOverlay(props()?.overlay))
+      .child(blocked ? "Close" : "Cancel").child(kbd("Esc", t.dim));
+    const fill = danger ? t.ansi1 : t.solid;
+    const go = h_flex().id("wt-go").h(30).px(12).gap(6).items_center().rounded(6).font_semibold()
+      .bg(fill).text_color(danger ? "#ffffff" : t.solid_foreground)
+      .when(this.busy || checking, (el) => el.opacity(0.6))
+      .when(!this.busy && !checking, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.go(cx)))
+      .when(this.busy || checking, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
+      .child(checking ? "Checking…" : this.busy ? (danger ? "Removing…" : "Creating…") : label)
+      .when(!this.busy && !checking, (el) => el.child(kbd("↵", danger ? "#ffffffb0" : t.solid_foreground)));
+    return h_flex().justify_end().gap(8).text_size(12.5).child(cancel).when(!blocked, (el) => el.child(go));
+  }
+
+  renderRemove(t) {
+    const s = this.space();
+    const r = this.repo ?? this.shownRepo;
+    const checking = this.repo === undefined && Boolean(this.shownRepo);
+    const blocked = !r || !r.linked;
+    const warn = (text) => h_flex().gap(7).items_start().px(10).py(7).rounded(6).bg(t.ansi1.slice(0, 7) + "1f").text_color(t.ansi1)
+      .child(svg("mods/my-worktree/alert.svg").size(13).flex_none().mt(2)).child(div().flex_1().min_w(0).child(text));
+    const detail = r === undefined ? "…" : r === null ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
+      : !r.linked ? "This is the repository's main checkout, not a worktree." : null;
+    return v_flex()
+      .id("worktree")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full().p(18).gap(12).bg(t.popover).text_size(13)
+      .child(h_flex().gap(12).items_center()
+        .child(div().size(36).flex_none().rounded(18).bg(t.ansi1.slice(0, 7) + "26").flex().items_center().justify_center()
+          .child(svg("mods/my-worktree/trash.svg").size(17).text_color(t.ansi1)))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().font_semibold().text_size(14).text_color(t.foreground).child("Remove worktree?"))
+          .child(div().truncate().text_color(t.muted).child(s?.name ?? ""))))
+      .when(Boolean(detail), (el) => el.child(div().text_color(t.muted).child(detail)))
+      .when(!detail, (el) => el
+        .child(h_flex().gap(7).items_start().px(10).py(7).rounded(6).bg(t.background).border(1).border_color(t.border)
+          .child(svg("mods/my-worktree/folder.svg").size(13).flex_none().mt(2).text_color(t.dim))
+          .child(div().flex_1().min_w(0).text_size(12).font_family(String(settings().font_family ?? "JetBrains Mono")).text_color(t.foreground).child(tilde(r.top, this.userHome))))
+        .child(div().text_size(12).text_color(t.muted).child("Closes the space and deletes this folder. The branch stays.")))
+      .when(this.dirty, (el) => el.child(warn("It has uncommitted changes: they will be lost.")))
+      .when(this.unpushed.length > 0, (el) => el.child(warn(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
+      .when(Boolean(this.error), (el) => el.child(warn(this.error)))
+      .child(div().flex_1())
+      .child(this.footer(t, "Remove", true, blocked, checking));
+  }
+
   render(cx) {
     const t = theme();
     if (this.opening) return this.renderOpen(t);
+    if (props()?.action === "remove") return this.renderRemove(t);
     const remove = props()?.action === "remove";
     const s = this.space();
     const r = this.repo;
