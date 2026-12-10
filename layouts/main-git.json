@@ -32,7 +32,7 @@
                 "mod": "my-spaces"
               },
               "size": {
-                "weight": 1
+                "weight": 1.0837911367416382
               },
               "min": 90
             },
@@ -43,7 +43,7 @@
                 "mod": "my-agents"
               },
               "size": {
-                "weight": 1
+                "weight": 0.9162085652351379
               },
               "min": 90
             }
@@ -51,7 +51,7 @@
         }
       ],
       "size": {
-        "px": 268
+        "px": 262
       },
       "min": 44,
       "max": 480,
@@ -133,7 +133,7 @@
                 }
               ],
               "size": {
-                "px": 368
+                "px": 771
               },
               "min": 280,
               "max": 900,
@@ -173,5 +173,9 @@
   ],
   "link_handlers": [
     "editor-links"
-  ]
+  ],
+  "theme": {
+    "light": "x-madrid",
+    "dark": "challenger-deep"
+  }
 }
