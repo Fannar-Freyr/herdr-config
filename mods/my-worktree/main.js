@@ -276,9 +276,9 @@ export default class Worktree extends View {
     // Named after the branch in words; nesting under the repo comes from git, not the name.
     const name = spaceName(branch);
     if (p.layout && shared("spaceLayouts.profiles")?.default) {
-      setShared("spaceLayouts.request", { id: `${Date.now()}-${Math.random()}`, at: Date.now(), op: "new-space", args: { folder: path, machine: this.on ?? "", name } });
+      setShared("spaceLayouts.request", { id: `${Date.now()}-${Math.random()}`, at: Date.now(), op: "new-space", args: { folder: path, machine: this.on ?? "", name, tab: p.tab ?? name } });
       run("my-status.space-layouts");
-    } else run("space.new", { folder: path, machine: this.on ?? "", name, tab: p.tab, argv: p.argv });
+    } else run("space.new", { folder: path, machine: this.on ?? "", name, tab: p.tab ?? name, argv: p.argv });
     return "";
   }
 

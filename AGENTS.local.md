@@ -30,7 +30,7 @@
 - Space right-click menu: my-spaces opens `mods/my-menu` (a `mod.clone` of the shipped `menu`); its only LOCAL change opens `my-worktree` (not the shipped `worktree`) for New/Open/Remove worktree (remove dialog 460×270).
 - my-worktree New dialog (`renderNew`, 460×340 from my-spaces and my-menu): accent branch badge (`heading`), the input, a box previewing Folder / From / Space (`spaceName`), Cancel / accent Create buttons.
 - my-worktree Remove dialog (`renderRemove`): red trash badge, the folder in a mono box, red warning boxes, Cancel (Esc) / red Remove (↵) buttons (`footer`). The folder shows as soon as `repoOf` returns (`shownRepo`); `git status` and the submodule check run in parallel and Remove shows "Checking…" until they finish.
-- my-worktree names each new worktree space after its branch (`spaceName`): it drops any `prefix/` and turns kebab case into words, capitalising the first. For example, `ACQ-2689/kanban-to-program` becomes "Kanban to program". Nesting under the repo comes from git, not the name.
+- my-worktree names each new worktree space after its branch (`spaceName`): it drops any `prefix/` and turns kebab case into words, capitalising the first. For example, `ACQ-2689/kanban-to-program` becomes "Kanban to program". Nesting under the repo comes from git, not the name. Its first tab gets the same name (`tab: p.tab ?? name` on `space.new` and in the space-layouts request); a layout profile that names its first tab overrides it.
 - "New worktree" opens `mods/my-worktree` (a clone of the shipped worktree mod)
   with `base: "default"`: it runs `git fetch <remote>`, then
   `git worktree add --no-track -b <branch> <path> <remote>/<default>` (origin/HEAD,
