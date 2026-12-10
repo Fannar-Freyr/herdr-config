@@ -247,15 +247,19 @@ export default class WorkspaceStatus extends View {
     this.motion(cx);
     const g = this.current();
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
-    return h_flex().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
-      .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : localLabel()))
-      .when(Boolean(branch), el => el.child(h_flex().gap(10).items_center()
-        .child(label("branch", branch))
-        .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
-        .when(Boolean(this.chip), el => el.child(this.prChips(t)))))
+    return h_flex().relative().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+      // Measured so the snail's speech can be drawn over the whole bar (see the last child).
+      .child(h_flex().id("status-left").flex_none().gap(16).items_center()
+        .on_size_change((size, cx) => this.snail.place(14 + 16 + size.width / (settings()?.zoom ?? 1), cx))
+        .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : localLabel()))
+        .when(Boolean(branch), el => el.child(h_flex().gap(10).items_center()
+          .child(label("branch", branch))
+          .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
+          .when(Boolean(this.chip), el => el.child(this.prChips(t))))))
       .child(this.snail.view(t, cx, agents()))
       .child(div().id("palette").text_color(t.dim).cursor_pointer().hover(s => s.text_color(t.muted))
         .on_click(() => (keys().some((k) => k.action === PALETTE) ? run("mod.open", { name: "palette" }) : run("app.palette")))
-        .child(this.hint()));
+        .child(this.hint()))
+      .child(this.snail.speechLayer(t));
   }
 }

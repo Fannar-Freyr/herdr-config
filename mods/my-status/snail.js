@@ -37,6 +37,7 @@ export class Snail {
     this.gen = 0;          // bumped to drop stale timers
     this.sleepy = false;   // every agent is idle: slowing down, then asleep
     this.asleep = false;   // stopped, dreaming in z's
+    this.origin = 0;       // the track's left edge in the bar, for the speech layer
     this.naps = 0;         // bumped to drop stale "back to sleep" timers
     this.statuses = null;  // agent address → last status, to spot new blocked/done
   }
@@ -231,8 +232,20 @@ export class Snail {
         .on_hover((on, cx) => this.hover(on, cx))
         .on_mouse_down("left", (e, cx) => this.press(e, cx))
         .child(critter))
-        .when(this.asleep, (el) => el.child(this.zs(t, x)))
-        .when(this.speech > 0, (el) => el.child(this.bubble(t, x))));
+        .when(this.asleep, (el) => el.child(this.zs(t, x))));
+  }
+
+  place(origin, cx) {
+    if (Math.abs(origin - this.origin) < 0.5) return;
+    this.origin = origin; cx.notify();
+  }
+
+  // The bubble, in a zero-width layer at the track's left edge that the bar draws last, so it
+  // isn't clipped by the track and covers the branch or the palette hint.
+  speechLayer(t) {
+    const x = Math.min(this.left, this.max());
+    return div().id("snail-speech").absolute().top(0).h_full().w(0).left(this.origin)
+      .when(this.speech > 0 && this.max() >= 24, (el) => el.child(this.bubble(t, x)));
   }
 
   // Two frames, a second each: a small z by its face, then a bigger Z drifting up beside it.
@@ -251,7 +264,7 @@ export class Snail {
   bubble(t, x) {
     const ahead = this.dir > 0;
     return h_flex().id("snail-says").absolute().top(0).h_full().items_center()
-      .map((el) => (ahead ? el.left(x + SNAIL + 9) : el.right(this.width - x + 9)))
+      .map((el) => (ahead ? el.left(x + SNAIL + 9) : el.right(-(x - 9))))
       .opacity(this.speech === 2 ? 1 : 0).transition("opacity", { duration: 260, easing: "ease-out" })
       .when(!ahead, (el) => el.child(this.speechBox(t)).child(this.tail(t, "left")))
       .when(ahead, (el) => el.child(this.tail(t, "right")).child(this.speechBox(t)));
