@@ -69,6 +69,10 @@
 - Interaction:
   - Hover pauses it and stops the bob. After 1.2 s it shows a random line from `SAYS` in a bubble: `ansi15` background, `ansi0` text.
   - Click turns it; dragging moves it (window mouse move and up on the track).
+- Mood (`sync`, fed `agents()` from main.js each render):
+  - Every agent `idle` (or none): `sleep` eases out from crawl speed over `DOZE` 3 s and stops; the trail fades (opacity transition), the bob stops and blue (`ansi4`) z / Z alternate via `.frames` every 1 s by its face (`zs`). Hover doesn't mutter while asleep.
+  - An agent newly `blocked` or `done`: bubble "Back to work, <loser|nerd|dork>." for 4 s (`say`). No speed-up.
+  - `stay()` (held or sleepy) gates every restart; `wake` sets off 0.4 s after an agent leaves idle.
 
 ## Space layout profiles
 

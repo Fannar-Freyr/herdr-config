@@ -253,7 +253,7 @@ export default class WorkspaceStatus extends View {
         .child(label("branch", branch))
         .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
         .when(Boolean(this.chip), el => el.child(this.prChips(t)))))
-      .child(this.snail.view(t, cx))
+      .child(this.snail.view(t, cx, agents()))
       .child(div().id("palette").text_color(t.dim).cursor_pointer().hover(s => s.text_color(t.muted))
         .on_click(() => (keys().some((k) => k.action === PALETTE) ? run("mod.open", { name: "palette" }) : run("app.palette")))
         .child(this.hint()));

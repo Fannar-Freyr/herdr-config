@@ -12,6 +12,10 @@ const SNAIL = 23, HIGH = 17, TRAIL = 56;
 const DROPS = 9;
 const MUTTER = 1200;     // ms of hovering before it speaks
 const SAYS = ["You disgust me.", "What's your problem, man?", "Ugh, leave me alone."];
+const DOZE = 3000;       // ms it takes to slow to a stop when every agent goes idle
+const INSULTS = ["loser", "nerd", "dork"];
+const NAG = 4000;        // ms "Back to work" stays up
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const now = () => Date.now();
 const zoom = () => settings()?.zoom ?? 1;
 
@@ -30,11 +34,15 @@ export class Snail {
     this.speech = 0;       // 0: quiet, 1: bubble placed (transparent), 2: shown
     this.said = 0;
     this.gen = 0;          // bumped to drop stale timers
+    this.sleepy = false;   // every agent is idle: slowing down, then asleep
+    this.asleep = false;   // stopped, dreaming in z's
+    this.statuses = null;  // agent address → last status, to spot new blocked/done
   }
 
   max() { return Math.max(0, this.width - SNAIL); }
   end() { return this.dir > 0 ? this.max() : 0; }
   held() { return this.hovered || this.drag; }
+  stay() { return this.held() || this.sleepy; }
 
   // Where the snail is right now, estimated from the move in progress.
   here() {
@@ -78,10 +86,10 @@ export class Snail {
     const gen = ++this.gen;
     cx.notify();
     cx.timer.after(REST, (cx) => {
-      if (gen !== this.gen || this.held()) return;
+      if (gen !== this.gen || this.stay()) return;
       this.dir = -this.dir;
       cx.notify();
-      cx.timer.after(TURNED, (cx) => { if (gen === this.gen && !this.held()) this.go(cx); });
+      cx.timer.after(TURNED, (cx) => { if (gen === this.gen && !this.stay()) this.go(cx); });
     });
   }
 
@@ -94,9 +102,9 @@ export class Snail {
       this.started = true;
       this.left = 0;
       const gen = ++this.gen;
-      cx.timer.after(400, (cx) => { if (gen === this.gen && !this.held()) this.go(cx); });
+      cx.timer.after(400, (cx) => { if (gen === this.gen && !this.stay()) this.go(cx); });
       cx.notify();
-    } else if (!this.held()) {
+    } else if (!this.stay()) {
       this.go(cx);
     } else if (this.left > this.max()) {
       this.left = this.max(); cx.notify();
@@ -107,7 +115,7 @@ export class Snail {
     this.hovered = on;
     const said = ++this.said;
     this.speech = 0;
-    if (on) cx.timer.after(MUTTER, (cx) => {
+    if (on && !this.asleep) cx.timer.after(MUTTER, (cx) => {
       if (said !== this.said || !this.hovered) return;
       this.line = SAYS[Math.floor(Math.random() * SAYS.length)];
       this.speech = 1; cx.notify();
@@ -115,7 +123,7 @@ export class Snail {
     });
     if (this.drag) return;
     if (on) this.halt(cx);
-    else this.go(cx);
+    else if (!this.sleepy) this.go(cx);
   }
 
   press(e, cx) {
@@ -142,11 +150,51 @@ export class Snail {
     if (!d) return;
     this.drag = null;
     if (!d.moved) this.dir = -this.dir;    // a click turns it around
-    if (this.hovered) cx.notify();
+    if (this.hovered || this.sleepy) cx.notify();
     else this.go(cx);
   }
 
-  view(t, cx) {
+  // Follows the agents: asleep while every one is idle; nags when one turns blocked or done.
+  sync(list, cx) {
+    const sleepy = list.every((a) => a.status === "idle");
+    const before = this.statuses;
+    this.statuses = new Map(list.map((a) => [a.address, a.status]));
+    const nag = before && list.some((a) => (a.status === "blocked" || a.status === "done") && before.get(a.address) !== a.status);
+    if (sleepy !== this.sleepy) {
+      this.sleepy = sleepy;
+      cx.timer.after(0, (cx) => (this.sleepy ? this.sleep(cx) : this.wake(cx)));
+    }
+    if (nag) cx.timer.after(0, (cx) => this.say(`Back to work, ${pick(INSULTS)}.`, NAG, cx));
+  }
+
+  // Slows to a stop over DOZE (ease-out from crawling speed), then sleeps.
+  sleep(cx) {
+    if (!this.sleepy) return;
+    const nap = (cx) => { this.moving = false; this.asleep = true; cx.notify(); };
+    if (!this.moving) { this.gen++; return nap(cx); }
+    const at = this.here();
+    const room = Math.max(0, (this.end() - at) * this.dir);
+    const d = Math.min(room, (SPEED * DOZE) / 2000);
+    this.move(cx, at + this.dir * d, (d * 2 / SPEED) * 1000, "ease-out", nap);
+  }
+
+  wake(cx) {
+    if (this.sleepy) return;
+    this.asleep = false;
+    const gen = ++this.gen;
+    cx.notify();
+    cx.timer.after(400, (cx) => { if (gen === this.gen && !this.stay()) this.go(cx); });
+  }
+
+  say(line, ms, cx) {
+    const said = ++this.said;
+    this.line = line; this.speech = 1; cx.notify();
+    cx.timer.after(34, (cx) => { if (said === this.said) { this.speech = 2; cx.notify(); } });
+    cx.timer.after(ms, (cx) => { if (said === this.said && !this.hovered) { this.speech = 0; cx.notify(); } });
+  }
+
+  view(t, cx, list = []) {
+    this.sync(list, cx);
     const side = this.dir > 0 ? "right" : "left";
     const show = this.max() >= 24;
     // Slime fades away behind it, oldest first; it shimmers a little while it's wet.
@@ -156,11 +204,12 @@ export class Snail {
     // Keyed by direction: after a turn it's a new trail on the other side, not one sliding across.
     const trail = h_flex().id(`snail-trail-${side}`).absolute().top(0).h_full().w(TRAIL).gap(3.5).items_end().pb(7)
       .left(this.dir > 0 ? x - TRAIL : x + SNAIL).map(glide)
+      .opacity(this.sleepy ? 0 : 1).transition("opacity", { duration: 2500, easing: "ease-in-out" })
       .when(this.dir > 0, (el) => el.justify_end())
       .children((this.dir > 0 ? drops : [...drops].reverse()).map(([o, s], i) => div().size(s).rounded(2).bg(t.muted)
         .loop("opacity", { from: o, to: o * 0.45, period: 1500 + (i % 3) * 300, easing: "ease-in-out" })));
     const critter = div().relative().w(SNAIL).h(HIGH)
-      .when(!this.hovered, (el) => el.loop("top", { from: 0, to: 1, period: 1200, easing: "ease-in-out" }))
+      .when(!this.hovered && !this.asleep, (el) => el.loop("top", { from: 0, to: 1, period: 1200, easing: "ease-in-out" }))
       .child(svg(`mods/my-status/snail-body-${side}.svg`).absolute().top(0).left(0).w(SNAIL).h(HIGH).text_color(t.muted))
       .child(svg(`mods/my-status/snail-shell-${side}.svg`).absolute().top(0).left(0).w(SNAIL).h(HIGH).text_color(t.ansi3));
     // Slime may run off the track's ends; the track clips it.
@@ -174,7 +223,20 @@ export class Snail {
         .on_hover((on, cx) => this.hover(on, cx))
         .on_mouse_down("left", (e, cx) => this.press(e, cx))
         .child(critter))
+        .when(this.asleep, (el) => el.child(this.zs(t, x)))
         .when(this.speech > 0, (el) => el.child(this.bubble(t, x))));
+  }
+
+  // Two frames, a second each: a small z by its face, then a bigger Z drifting up beside it.
+  zs(t, x) {
+    const ahead = this.dir > 0;
+    const face = ahead ? x + SNAIL - 3 : x - 5;
+    const z = (id, size, dx, top, frames) => div().id(id).absolute().top(top).w(10)
+      .map((el) => el.left(ahead ? face + dx : face - dx))
+      .text_size(size).font_semibold().text_color(t.ansi4).frames(frames, 1000);
+    return div().id("snail-zs").absolute().top(0).left(0).size_full()
+      .child(z("snail-z1", 8, 0, 4, ["z", "z"]))
+      .child(z("snail-z2", 11, 6, -1, [" ", "Z"]));
   }
 
   // A small speech bubble in front of it, fading in.
