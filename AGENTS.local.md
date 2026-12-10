@@ -74,7 +74,7 @@
   - Every agent `idle` (or none): `sleep` eases out from crawl speed over `DOZE` 3 s and stops; the trail fades (opacity transition), the bob stops and blue (`ansi4`) z / Z alternate via `.frames` every 1 s by its face (`zs`). Hover doesn't mutter while asleep.
   - An agent newly `blocked` or `done`: bubble "Back to work, <loser|nerd|dork>." for 4 s (`say`). No speed-up.
   - Dragging it while asleep wakes it with a `SAYS` line; let go while still sleepy and it stays put and sleeps again after `RENAP` 3 s (`naps` counter).
-- Speech bubble is not in the (clipping) track: `speechLayer` is a zero-width absolute layer, the bar's last child, at `origin` = 14 px padding + measured `status-left` width + 16 px gap, so it paints over the branch and the palette hint.
+- Speech bubble is not in the (clipping) track: `speechLayer` is a zero-width absolute layer, the bar's last child, at `origin` = 14 px padding + measured `status-left` width + 16 px gap, so it paints over the branch and the palette hint. The layer has the snail's `left` (origin + target) and the same `left` transition, so the bubble moves with him (the target alone is where he's heading, not where he is). The bubble id is keyed by direction so a turn redraws it on his new front.
   - `stay()` (held or sleepy) gates every restart; `wake` sets off 0.4 s after an agent leaves idle.
 
 ## Space layout profiles

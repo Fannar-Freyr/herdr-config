@@ -242,10 +242,12 @@ export class Snail {
 
   // The bubble, in a zero-width layer at the track's left edge that the bar draws last, so it
   // isn't clipped by the track and covers the branch or the palette hint.
+  // It glides exactly like the snail (same target, duration and easing), so the bubble keeps up.
   speechLayer(t) {
     const x = Math.min(this.left, this.max());
-    return div().id("snail-speech").absolute().top(0).h_full().w(0).left(this.origin)
-      .when(this.speech > 0 && this.max() >= 24, (el) => el.child(this.bubble(t, x)));
+    return div().id("snail-speech").absolute().top(0).h_full().w(0).left(this.origin + x)
+      .transition("left", { duration: this.dur || 16, easing: this.easing })
+      .when(this.speech > 0 && this.max() >= 24, (el) => el.child(this.bubble(t)));
   }
 
   // Two frames, a second each: a small z by its face, then a bigger Z drifting up beside it.
@@ -261,10 +263,10 @@ export class Snail {
   }
 
   // A small speech bubble in front of it, fading in.
-  bubble(t, x) {
+  bubble(t) {
     const ahead = this.dir > 0;
-    return h_flex().id("snail-says").absolute().top(0).h_full().items_center()
-      .map((el) => (ahead ? el.left(x + SNAIL + 9) : el.right(-(x - 9))))
+    return h_flex().id(`snail-says-${ahead ? "right" : "left"}`).absolute().top(0).h_full().items_center()
+      .map((el) => (ahead ? el.left(SNAIL + 9) : el.right(9)))
       .opacity(this.speech === 2 ? 1 : 0).transition("opacity", { duration: 260, easing: "ease-out" })
       .when(!ahead, (el) => el.child(this.speechBox(t)).child(this.tail(t, "left")))
       .when(ahead, (el) => el.child(this.tail(t, "right")).child(this.speechBox(t)));
