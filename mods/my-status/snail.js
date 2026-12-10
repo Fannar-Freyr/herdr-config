@@ -14,7 +14,8 @@ const MUTTER = 1200;     // ms of hovering before it speaks
 const SAYS = ["You disgust me.", "What's your problem, man?", "Ugh, leave me alone."];
 const DOZE = 3000;       // ms it takes to slow to a stop when every agent goes idle
 const INSULTS = ["loser", "nerd", "dork"];
-const NAG = 4000;        // ms "Back to work" stays up
+const NAG = 4000;
+const RENAP = 3000;      // ms after letting go of a woken snail before it sleeps again        // ms "Back to work" stays up
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const now = () => Date.now();
 const zoom = () => settings()?.zoom ?? 1;
@@ -36,6 +37,7 @@ export class Snail {
     this.gen = 0;          // bumped to drop stale timers
     this.sleepy = false;   // every agent is idle: slowing down, then asleep
     this.asleep = false;   // stopped, dreaming in z's
+    this.naps = 0;         // bumped to drop stale "back to sleep" timers
     this.statuses = null;  // agent address → last status, to spot new blocked/done
   }
 
@@ -139,6 +141,8 @@ export class Snail {
     const dx = (e.position.x - d.x) / zoom();
     if (!d.moved && Math.abs(dx) < 3) return;
     d.moved = true;
+    // Moving a sleeping snail wakes it, and it complains.
+    if (this.asleep) { this.asleep = false; this.naps++; this.say(pick(SAYS), NAG, cx); }
     const left = Math.max(0, Math.min(this.max(), d.left + dx));
     if (left !== this.left) this.dir = left > this.left ? 1 : -1;
     this.from = this.left = left; this.dur = 16; this.easing = "linear";
@@ -150,6 +154,10 @@ export class Snail {
     if (!d) return;
     this.drag = null;
     if (!d.moved) this.dir = -this.dir;    // a click turns it around
+    if (this.sleepy && !this.asleep) {
+      const n = ++this.naps;
+      cx.timer.after(RENAP, (cx) => { if (n === this.naps && this.sleepy && !this.drag) { this.asleep = true; cx.notify(); } });
+    }
     if (this.hovered || this.sleepy) cx.notify();
     else this.go(cx);
   }
