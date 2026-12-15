@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "overlay": { "width": 541, "height": 246 },
+  "palette": [
+    {
+      "title": "Mod: Synth scope",
+      "group": "Mod",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "synth-scope" },
+      "words": "synthwave lofi oscilloscope visualizer ambient wave"
+    }
+  ]
+}

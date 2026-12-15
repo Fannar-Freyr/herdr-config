@@ -1,4 +1,16 @@
 {
   "place": "none",
-  "title": "GPUI Editor"
+  "title": "GPUI Editor",
+  "palette": [
+    {
+      "title": "Mod: GPUI editor playground",
+      "command": "tab.new",
+      "args": {
+        "name": "GPUI Editor",
+        "mod": "gpui-editor"
+      },
+      "group": "Mod",
+      "words": "gpui code editor markdown preview demo"
+    }
+  ]
 }

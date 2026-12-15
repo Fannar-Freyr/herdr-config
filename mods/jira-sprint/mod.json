@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Mod: Jira sprint",
+      "group": "Mod",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "jira-sprint" },
+      "words": "jira sprint board tickets acli"
+    }
+  ]
+}

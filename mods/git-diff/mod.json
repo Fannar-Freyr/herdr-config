@@ -3,6 +3,20 @@
   "title": "Diff",
   "focusable": true,
   "palette": [
-    { "title": "Git Diff: Toggle Line Wrap", "command": "git-diff.wrap", "words": "wrap long lines diff" }
+    {
+      "title": "Mod: Git diff",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "git-diff"
+      },
+      "group": "Mod",
+      "words": "git diff changes"
+    },
+    {
+      "title": "Git Diff: Toggle Line Wrap",
+      "command": "git-diff.wrap",
+      "words": "wrap long lines diff"
+    }
   ]
 }

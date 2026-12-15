@@ -3,13 +3,13 @@
   "title": "GPUI UI",
   "palette": [
     {
-      "title": "GPUI UI showcase",
+      "title": "Mod: GPUI UI showcase",
       "command": "tab.new",
       "args": {
         "name": "GPUI UI",
         "mod": "gpui-ui"
       },
-      "group": "Showcase",
+      "group": "Mod",
       "words": "gpui ui controls forms buttons toggles inputs cards dialogs demo"
     }
   ]

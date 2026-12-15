@@ -46,6 +46,20 @@
                 "weight": 0.9162085652351379
               },
               "min": 90
+            },
+            {
+              "id": "ai-usage",
+              "type": "block",
+              "content": {
+                "mod": "ai-usage",
+                "props": {
+                  "sidebar": true
+                }
+              },
+              "size": {
+                "weight": 0.7
+              },
+              "min": 90
             }
           ]
         }
@@ -88,7 +102,7 @@
                       "mod": "my-pane"
                     },
                     "reveal": "always",
-                    "height": 30,
+                    "height": 24,
                     "position": "top"
                   },
                   "background": "background",
@@ -100,11 +114,29 @@
                     "width": 1,
                     "color": "accent"
                   },
-                  "radius": 10,
+                  "radius": 8,
                   "gap": 8,
                   "lone": true
                 }
               }
+            },
+            {
+              "id": "jira",
+              "type": "block",
+              "content": {
+                "mod": "jira-sprint"
+              },
+              "size": {
+                "px": 320
+              },
+              "min": 240,
+              "max": 520,
+              "background": "background",
+              "border": {
+                "width": 1,
+                "color": "border"
+              },
+              "radius": 8
             },
             {
               "id": "panel",

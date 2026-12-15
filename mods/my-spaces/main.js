@@ -631,9 +631,10 @@ export default class Spaces extends View {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (GRADIENT.has(color) ? { image: `mods/my-spaces/marks/${color}.svg` } : MARK[color] ?? t[color]);
-    // The primary checkout's server belongs to the repo header (groupHeader).
-    const d = g?.top && g.linked ? dev.look(g.top, g.on ?? null, cx) : null;
-    const line = (d && this.devLine(w.id, d, g.top, g.on ?? null, t)) ?? (g ? this.gitLine(g, w.name, t) : null);
+    // The primary checkout's server belongs to the repo header (groupHeader); its row
+    // only offers the hover buttons, so status isn't shown twice.
+    const d = g?.top ? dev.look(g.top, g.on ?? null, cx) : null;
+    const line = (d && g.linked && this.devLine(w.id, d, g.top, g.on ?? null, t)) ?? (g ? this.gitLine(g, w.name, t) : null);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -688,7 +689,7 @@ export default class Spaces extends View {
           .child(v_flex().flex_1().min_w(0)
             .child(div().truncate().text_color(t.foreground).child(w.name))
             .when(Boolean(line), (el) => el.child(line)))
-          .when(Boolean(d), (el) => el.child(this.devControls(w.id, d, g.top, g.on ?? null, w.name, t, { hover: this.hoverRow === w.id }))),
+          .when(Boolean(d) && d.state !== "none", (el) => el.child(this.devControls(w.id, d, g.top, g.on ?? null, w.name, t, { hover: this.hoverRow === w.id, main: !g.linked, quiet: !g.linked }))),
       );
   }
 
@@ -714,16 +715,16 @@ export default class Spaces extends View {
   // A dev server's controls: the orbit while it starts, and on hover output, ■ while live or ▶
   // when it can start; the port pill while it runs. `main`: ▶ fetches first and asks to pull
   // (the primary checkout, on its repo header).
-  devControls(id, d, top, on, name, t, { hover, main }) {
+  devControls(id, d, top, on, name, t, { hover, main, quiet }) {
     const live = d.srv?.state === "live", can = (d.state === "stopped" || d.state === "exited") && Boolean(d.script);
     const tip = `Run "${d.script ?? "start"}" in ${base(top)}`;
     return h_flex().flex_none().gap(1).items_center().font_normal()
-      .when(d.state === "starting" && !(hover && live), (el) => el.child(svg(DEV_ICON("orbit")).size(12).mx(4).flex_none().text_color(t.ansi4).spin(1100)))
+      .when(!quiet && d.state === "starting" && !(hover && live), (el) => el.child(svg(DEV_ICON("orbit")).size(12).mx(4).flex_none().text_color(t.ansi4).spin(1100)))
       .when(hover && Boolean(d.srv), (el) => el.child(devButton(`dev-out-${id}`, "output", t.accent, "Show its output", () => this.devOutput(d.srv.address, name), t, 12, t.dim)))
       .when(hover && live, (el) => el.child(devButton(`dev-stop-${id}`, "stop", t.ansi1, "Stop the dev server", (cx) => dev.stop(d.srv.address, cx), t, 9)))
       .when(hover && !live && can, (el) => el.child(
         devButton(`dev-start-${id}`, "play", t.ansi2, tip, (cx) => (main ? dev.startMain(top, on, cx) : dev.start(top, on, cx)), t, 10)))
-      .when(d.state === "running", (el) => el.child(stopPress(h_flex().id(`dev-port-${id}`).flex_none().h(18).pl(6).pr(5).ml(2).gap(3).items_center().rounded(9)
+      .when(!quiet && d.state === "running", (el) => el.child(stopPress(h_flex().id(`dev-port-${id}`).flex_none().h(18).pl(6).pr(5).ml(2).gap(3).items_center().rounded(9)
         .bg(tint(t.ansi2, 0.14)).text_color(t.ansi2).text_size(10.5).font_semibold()
         .hover((s) => s.bg(tint(t.ansi2, 0.26))).tooltip(`Open ${d.url}`))
         .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(d.url); })

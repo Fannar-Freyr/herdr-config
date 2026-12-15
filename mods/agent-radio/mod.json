@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Mod: Agent radio",
+      "group": "Mod",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "agent-radio" },
+      "words": "radio ticker telemetry mission control"
+    }
+  ]
+}

@@ -170,7 +170,7 @@ export default class Worktree extends View {
     this.on = this.space()?.machine;
     this.userHome = this.on ? null : home();
     this.opening = props()?.action === "open";
-    this.text = props()?.branch ?? "";
+    this.text = props()?.branch ?? props()?.prefill ?? "";
     this.list = undefined; // open: the checkouts, once read
     this.at = 0;
     this.input = InputState.new({ value: this.text, placeholder: this.opening ? "filter worktrees" : "branch name" });

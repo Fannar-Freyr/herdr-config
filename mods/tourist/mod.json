@@ -1,2 +1,22 @@
-{"place": "none", "focusable": true, "title": "Tourist", "overlay": {"kind": "popup", "width": 1, "height": 1, "frame": "none"},
- "palette": [{"title": "Tourist: guided code tour", "command": "mod.open", "args": {"name": "tourist"}, "words": "tour review pull request pr walkthrough"}]}
+{
+  "place": "none",
+  "focusable": true,
+  "title": "Tourist",
+  "overlay": {
+    "kind": "popup",
+    "width": 1,
+    "height": 1,
+    "frame": "none"
+  },
+  "palette": [
+    {
+      "title": "Mod: Tourist",
+      "command": "mod.open",
+      "args": {
+        "name": "tourist"
+      },
+      "words": "tour review pull request pr walkthrough",
+      "group": "Mod"
+    }
+  ]
+}

@@ -9,7 +9,7 @@ const QUERY = [
   "query($mine: String!, $review: String!) {",
   "mine: search(type: ISSUE, query: $mine, first: 50) { nodes { ...P } }",
   "review: search(type: ISSUE, query: $review, first: 50) { nodes { ...P } } }",
-  "fragment P on PullRequest { number title titleHTML url isDraft updatedAt reviewDecision",
+  "fragment P on PullRequest { number title titleHTML bodyHTML url isDraft updatedAt reviewDecision",
   "repository { nameWithOwner } author { login }",
   "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
   // Local addition: Copilot reviewing and unresolved review threads, as my-status's pr.js reads them.
@@ -57,6 +57,17 @@ function reviewing(n) {
     || last === "ReviewRequestedEvent";
 }
 
+function ticketLinks(html) {
+  const map = {};
+  if (!html) return map;
+  for (const m of html.matchAll(/href="(https:\/\/[^"]+)"/gi)) {
+    const url = m[1].replace(/&amp;/g, "&");
+    const key = /\/([A-Z][A-Z0-9]+-\d+)(?:[/?#]|$)/i.exec(url)?.[1]?.toUpperCase();
+    if (key && !map[key]) map[key] = url;
+  }
+  return map;
+}
+
 function shape(n) {
   return {
     number: n.number, title: plain(n.titleHTML, n.title), url: n.url, draft: Boolean(n.isDraft),
@@ -65,6 +76,7 @@ function shape(n) {
     checks: CHECKS[n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state] ?? null,
     reviewing: reviewing(n),
     unresolved: (n.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved).length,
+    tickets: ticketLinks(n.bodyHTML),
   };
 }
 

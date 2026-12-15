@@ -35,6 +35,7 @@ function pick(text) {
 // Shared by every copy of the module.
 const scripts = new Map(); // key → "start" | "dev" | null
 const learning = new Set();
+const retryAt = new Map(); // key → when a failed check may run again
 const starting = new Set(); // keys
 const errors = new Map(); // key → text
 const busy = new Map(); // key → "fetching" | "pulling"
@@ -47,12 +48,17 @@ export function script(top, on, cx) {
   const k = key(top, on);
   if (scripts.has(k)) return scripts.get(k);
   if (top.startsWith("/mnt/")) { scripts.set(k, null); return null; }
-  if (!learning.has(k) && !checking()) {
+  if (!learning.has(k) && !checking() && Date.now() >= (retryAt.get(k) ?? 0)) {
     learning.add(k);
     cx.spawn(async (cx) => {
-      let s = null;
-      try { s = (await exec("sh", ["-c", SCRIPT, "sh", top], { on, timeout: 15000 })).stdout.trim() || null; } catch {}
-      scripts.set(k, s); learning.delete(k);
+      // Only a clean answer is kept: a failed check (timeout, busy machine) asks again later
+      // instead of hiding ▶ for good.
+      try {
+        const r = await exec("sh", ["-c", SCRIPT, "sh", top], { on, timeout: 15000 });
+        if (r.code === 0) { scripts.set(k, r.stdout.trim() || null); retryAt.delete(k); }
+        else retryAt.set(k, Date.now() + 10000);
+      } catch { retryAt.set(k, Date.now() + 10000); }
+      learning.delete(k);
       cx.notify();
     });
   }

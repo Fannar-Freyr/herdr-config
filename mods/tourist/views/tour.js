@@ -6,7 +6,7 @@ import { settings } from "herdr";
 import { button } from "../ui.js";
 import { spinner, textInput } from "../kit/controls.js";
 import { paneHeader, paneBar, tag } from "../kit/pane.js";
-import { diffView } from "./diff.js";
+import { diffView, diffMetrics } from "./diff.js";
 import { checkCounts } from "../checks.js";
 import { openUrl } from "../code.js";
 
@@ -67,8 +67,8 @@ export function tourView(v, t) {
     onEdit: (c, cx) => v.startEdit(c, cx),
   } : null;
   const code = div().id("tour-code").flex_1().min_h(0).mx(14).mb(4).rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
-    // The scroll keys need to know how many rows fit, to ask for the row just under the pane. A row is 20 px.
-    .on_size_change(size => { v.codeFits = Math.max(1, Math.floor((size.height - 8) / 20)); })
+    // The scroll keys need to know how many rows fit, to ask for the row just under the pane.
+    .on_size_change(size => { v.codeFits = Math.max(1, Math.floor((size.height / (settings().zoom || 1) - 8) / diffMetrics().rowH)); })
     .child(v.diff ? diffView(other ? `diff-file-${other}` : `diff-${v.idx}`, v.diff, t, comments,
         { ...(v.diffMarks ?? { stops: [], stopRows: null }), linkRows: v.linkRows, onStop: (i, cx) => v.show(i, cx) },
         v.scrollReq ?? { handle: v.diffScroll, step: 0 })

@@ -1,1 +1,16 @@
-{ "place": "none", "title": "Dev servers" }
+{
+  "place": "none",
+  "title": "Dev servers",
+  "palette": [
+    {
+      "title": "Mod: Dev servers",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "ports"
+      },
+      "group": "Mod",
+      "words": "ports start stop dev server"
+    }
+  ]
+}

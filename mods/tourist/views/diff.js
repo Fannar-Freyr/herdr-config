@@ -10,21 +10,39 @@ import { settings } from "herdr";
 import { commentsOn, coveredRows, linesOf } from "../comments.js";
 import { spinner, textInput } from "../kit/controls.js";
 
+/** LOCAL: terminal font metrics from Herdr settings, so diffs match the user's terminal font and size. */
+export function diffMetrics() {
+  const st = settings();
+  const family = String(st.font_family ?? "JetBrains Mono");
+  const size = Number(st.font_size) || 14;
+  const weight = Number(st.font_weight) || null;
+  const lh = Number(st.terminal_line_height) || 1;
+  const cw = Number(st.terminal_cell_width) || 1;
+  const rowH = Math.max(18, Math.round(size * 1.6 * lh));
+  const charW = Math.ceil(size * 0.62 * cw);
+  const numW = Math.max(36, Math.ceil(size * 3));
+  const gutter = numW + 44; // line number, +/− mark, gaps and right padding
+  return { family, size, weight, rowH, charW, numW, gutter };
+}
+
 /** One diff line. `mark` is { covered, stop, linked }: under a multi-line comment, in the current stop, pointed at by a link. */
-function row(r, i, id, t, onRow, mark = {}) {
+function row(r, i, id, t, onRow, mark = {}, m = diffMetrics()) {
   const { kind, number, text } = r;
   const { covered, stop, linked } = mark;
-  const mono = settings().font_family ?? "JetBrains Mono";
-  if (kind === "@") return div().font_family(mono).text_size(11.5).w_full().px(12).h(20).flex_none().whitespace_nowrap().bg(t.raised).text_color(t.dim).child(text);
-  return h_flex().id(id).font_family(mono).text_size(11.5).w_full().h(20).flex_none().gap(10)
+  if (kind === "@") return h_flex().items_center().font_family(m.family).text_size(m.size)
+    .when(Boolean(m.weight), e => e.font_weight(m.weight))
+    .w_full().px(12).h(m.rowH).flex_none().whitespace_nowrap().bg(t.raised).text_color(t.dim).child(text);
+  return h_flex().id(id).items_center().font_family(m.family).text_size(m.size)
+    .when(Boolean(m.weight), e => e.font_weight(m.weight))
+    .w_full().h(m.rowH).flex_none().gap(10)
     .when(kind === "+", e => e.bg(t.ansi2 + "18")).when(kind === "-", e => e.bg(t.ansi1 + "18"))
     .when(Boolean(linked), e => e.bg(t.selected))
     .border_l_2().border_color(covered ? t.accent : "#00000000")
     .when(number !== undefined && !r.noComment && Boolean(onRow), e => e.cursor_pointer().hover(s => s.bg(t.hover))
       .on_click((ev, cx) => { onRow(r, cx, { index: i, shift: Boolean(ev?.modifiers?.shift) }); cx.notify(); }))
-    .child(div().w(36).flex_none().text_right().when(Boolean(stop), e => e.bg(t.raised).font_semibold())
+    .child(div().w(m.numW).flex_none().text_right().when(Boolean(stop), e => e.bg(t.raised).font_semibold())
       .text_color(stop ? t.accent : t.dim).child(number === undefined ? "" : String(number)))
-    .child(div().w(10).flex_none().text_color(kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : t.dim).child(kind.trim()))
+    .child(div().w(12).flex_none().text_color(kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : t.dim).child(kind.trim()))
     .child(r.spans
       ? h_flex().flex_none().pr(12).whitespace_nowrap().children(r.spans.map(s => div().flex_none().text_color(syntaxColor(t, s.kind)).child(s.text)))
       : div().flex_none().pr(12).whitespace_nowrap().child(text.replace(/\t/g, "    ")));
@@ -35,13 +53,9 @@ function syntaxColor(t, kind) {
   return { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 }[kind] ?? t.foreground;
 }
 
-// Roughly one monospace character at 11.5 px, used to size the scroll area to the longest line.
-const CHAR_WIDTH = 7;
-const GUTTER = 80; // line number, +/− mark and gaps
-
 /** One of your comments, indented under its line: click the text to edit it, × to delete it. */
-function bubble(c, t, onDelete, onEdit) {
-  return h_flex().ml(56).mr(10).my(3).max_w(640).px(10).py(6).gap(8).items_start().rounded(7)
+function bubble(c, t, onDelete, onEdit, indent = 56) {
+  return h_flex().ml(indent).mr(10).my(3).max_w(640).px(10).py(6).gap(8).items_start().rounded(7)
     .border_1().border_color(t.accent).bg(t.raised).text_size(12)
     .child(div().id(`edit-${c.id}`).flex_1().min_w(0).cursor_pointer().on_click((_e, cx) => { onEdit(c, cx); cx.notify(); })
       .when(c.startLine !== undefined, el => el.child(div().text_size(11).text_color(t.dim).child(`Lines ${linesOf(c)}`)))
@@ -60,9 +74,9 @@ function action(t, id, label, click) {
  * A thread already on GitHub: the first comment then its replies, with Reply and Resolve under
  * them. A resolved thread folds to one line until clicked.
  */
-function thread(th, t, c) {
+function thread(th, t, c, indent = 56) {
   const busy = c.threadBusy?.id === th.id, error = c.threadError?.id === th.id ? c.threadError.text : null;
-  const box = v_flex().ml(56).mr(10).my(3).max_w(640).px(10).py(6).gap(6).rounded(7)
+  const box = v_flex().ml(indent).mr(10).my(3).max_w(640).px(10).py(6).gap(6).rounded(7)
     .border_1().border_color(t.border).bg(t.raised).text_size(12);
   if (th.resolved && !c.openResolved.has(th.id)) {
     const first = th.comments[0];
@@ -115,23 +129,25 @@ function stopLine(st, id, t, onStop, label) {
  */
 function diffItems(id, rows, t, c, m) {
   const items = [], at = [], wide = new Set();
+  const met = diffMetrics();
+  const indent = met.numW + 22;
   const covered = c ? coveredRows(rows, c.list, c.file, c.open) : new Set();
   const inside = (range, i) => Boolean(range) && i >= range[0] && i <= range[1];
   rows.forEach((r, i) => {
     for (const st of m?.stops ?? []) if (st.row === i) { wide.add(items.length); items.push(stopLine(st, `${id}-stop-${st.index}`, t, m.onStop, true)); }
     at[i] = items.length;
-    items.push(row(r, i, `${id}-row-${i}`, t, c?.onRow, { covered: covered.has(i), stop: inside(m?.stopRows, i), linked: inside(m?.linkRows, i) }));
+    items.push(row(r, i, `${id}-row-${i}`, t, c?.onRow, { covered: covered.has(i), stop: inside(m?.stopRows, i), linked: inside(m?.linkRows, i) }, met));
     const ends = () => { for (const st of m?.stops ?? []) if (st.end === i) { wide.add(items.length); items.push(stopLine(st, null, t, null, false)); } };
     if (!c) { ends(); return; }
-    for (const th of commentsOn(c.threads ?? [], c.file, r)) items.push(thread(th, t, c));
+    for (const th of commentsOn(c.threads ?? [], c.file, r)) items.push(thread(th, t, c, indent));
     // The comment being edited shows as the box below instead.
-    for (const saved of commentsOn(c.list, c.file, r)) if (saved.id !== c.open?.editId) items.push(bubble(saved, t, c.onDelete, c.onEdit));
+    for (const saved of commentsOn(c.list, c.file, r)) if (saved.id !== c.open?.editId) items.push(bubble(saved, t, c.onDelete, c.onEdit, indent));
     if (c.open && c.open.line === r.number && c.open.side === (r.kind === "-" ? "old" : "new"))
-      items.push(div().ml(56).mr(10).my(4).max_w(640).child(textInput(t, c.input, true)));
+      items.push(div().ml(indent).mr(10).my(4).max_w(640).child(textInput(t, c.input, true)));
     ends();
   });
   const longest = rows.reduce((n, r) => Math.max(n, r.text.replace(/\t/g, "    ").length), 0);
-  return { items, at, wide, width: GUTTER + longest * CHAR_WIDTH };
+  return { items, at, wide, width: met.gutter + longest * met.charW };
 }
 
 /** The diff rows of one file with a sideways scroll of their own, for stacking several in one list. */

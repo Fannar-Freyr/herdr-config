@@ -16,5 +16,12 @@
   "telemetry": false,
   "minimum_contrast": 1,
   "appearance": "dark",
-  "theme": "challenger-deep"
+  "theme": "challenger-deep",
+  "layouts": {
+    "main": {
+      "space_marks": "color",
+      "helpers": "show",
+      "pane_gaps": "12"
+    }
+  }
 }

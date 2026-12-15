@@ -1,0 +1,27 @@
+{
+  "place": "none",
+  "title": "AI usage",
+  "palette": [
+    {
+      "title": "Mod: AI usage",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "ai-usage"
+      },
+      "group": "Mod",
+      "words": "copilot credits tokens cost aic"
+    },
+    {
+      "title": "Mod: AI usage dashboard",
+      "command": "tab.new",
+      "args": {
+        "name": "AI usage",
+        "mod": "ai-usage",
+        "props": { "weekly": true }
+      },
+      "group": "Mod",
+      "words": "copilot credits aic weekly costs models sessions repositories"
+    }
+  ]
+}

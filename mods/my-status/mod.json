@@ -3,5 +3,14 @@
   "cloned_from": {
     "name": "workspace-status",
     "version": "0.1.18"
-  }
+  },
+  "palette": [
+    {
+      "title": "Mod: Prompt editor",
+      "command": "my-status.prompt",
+      "args": {},
+      "group": "Mod",
+      "words": "prompt copilot draft ctrl+g"
+    }
+  ]
 }

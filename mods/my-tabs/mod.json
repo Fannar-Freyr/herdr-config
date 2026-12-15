@@ -4,5 +4,13 @@
   "cloned_from": {
     "name": "tabs",
     "version": "0.1.18"
-  }
+  },
+  "palette": [
+    {
+      "title": "Toggle topbar radio",
+      "group": "Mod",
+      "command": "my-tabs.toggle_radio",
+      "words": "radio ticker telemetry mission control topbar"
+    }
+  ]
 }

@@ -1,1 +1,16 @@
-{ "place": "none", "title": "GPUI showcase" }
+{
+  "place": "none",
+  "title": "GPUI showcase",
+  "palette": [
+    {
+      "title": "Mod: GPUI showcase",
+      "command": "tab.new",
+      "args": {
+        "name": "Showcase",
+        "mod": "showcase"
+      },
+      "group": "Mod",
+      "words": "gpui charts motion demo"
+    }
+  ]
+}

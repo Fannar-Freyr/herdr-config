@@ -1,4 +1,16 @@
 {
   "place": "none",
-  "title": "GPUI Vectors"
+  "title": "GPUI Vectors",
+  "palette": [
+    {
+      "title": "Mod: GPUI vectors",
+      "command": "tab.new",
+      "args": {
+        "name": "GPUI Vectors",
+        "mod": "gpui-vectors"
+      },
+      "group": "Mod",
+      "words": "gpui vector charts art paths demo"
+    }
+  ]
 }

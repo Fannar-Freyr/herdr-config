@@ -1,1 +1,19 @@
-{ "place": "none", "overlay": { "width": 210, "height": 206 } }
+{
+  "place": "none",
+  "overlay": {
+    "width": 210,
+    "height": 206
+  },
+  "palette": [
+    {
+      "title": "Mod: File tree",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "filetree"
+      },
+      "group": "Mod",
+      "words": "files explorer tree folder"
+    }
+  ]
+}

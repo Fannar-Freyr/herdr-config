@@ -1621,29 +1621,67 @@ export default class GitPanel extends View {
         .child(div().child(label))
         .when(n !== undefined, (e) => e.child(div().text_size(10.5).text_color(on ? t.muted : t.dim).child(String(n))));
     };
-    const decisions = { APPROVED: ["Approved", t.ansi2], CHANGES_REQUESTED: ["Changes requested", t.ansi1], REVIEW_REQUIRED: ["Review required", t.dim] };
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const tint = (c, a) => `${String(c).slice(0, 7)}${Math.round(a * 255).toString(16).padStart(2, "0")}`;
+    const PR_TITLE_RE = /^([a-zA-Z]+)\(([^)]+)\)(!)?:\s+((?::[a-z0-9_+-]+:|[^\s\x00-\x7F]+))\s+([A-Z][A-Z0-9]+-\d+)\s+(.+)$/;
+    const typeColor = (type) => {
+      const k = type.toLowerCase();
+      if (k === "feat") return t.ansi4;
+      if (k === "fix" || k === "revert") return t.ansi1;
+      if (k === "refactor" || k === "perf") return t.ansi5;
+      if (k === "docs" || k === "test") return t.ansi6;
+      return t.muted;
+    };
+    const decisions = {
+      APPROVED: ["Approved", t.ansi2, true],
+      CHANGES_REQUESTED: ["Changes requested", t.ansi1, true],
+      REVIEW_REQUIRED: ["Review required", t.dim, false],
+    };
     const row = (p, i) => {
       const decision = !mine && p.review === "REVIEW_REQUIRED" ? null : decisions[p.review];
       const repo = p.repo.slice(p.repo.indexOf("/") + 1);
-      return v_flex().id(`git-pr-${this.prTab}-${i}`).flex_none().px(8).py(4).gap(2).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+      const m = PR_TITLE_RE.exec((p.title ?? "").trim());
+      const parsed = m ? { type: m[1], scope: m[2], bang: m[3] ?? "", gitmoji: m[4], jira: m[5], subject: m[6].trim() } : null;
+      const badgeColor = parsed ? typeColor(parsed.type) : t.muted;
+      const jiraUrl = parsed ? p.tickets?.[parsed.jira.toUpperCase()] ?? null : null;
+      return v_flex().id(`git-pr-${this.prTab}-${i}`).flex_none().px(9).py(6).gap(3).rounded(7)
+        .bg(tint(t.foreground, 0.025)).border(1).border_color(tint(t.foreground, 0.07))
+        .cursor_pointer().hover((s) => s.bg(t.hover).border_color(tint(t.foreground, 0.15)))
         .on_mouse_move((e, cx) => this.prMove(p, e, cx))
         .on_hover((on) => { if (!on && this.prHot?.url === p.url) this.prHot = null; })
         .on_click((_e, cx) => { this.closeCard(); if (/^https:\/\//.test(p.url)) cx.open_url(p.url); })
         .child(h_flex().gap(6).items_center().min_w(0)
           .child(svg(ICON(p.draft ? "pr-draft" : "pr-open")).size(13).flex_none().text_color(p.draft ? t.dim : t.ansi2))
-          .child(div().flex_1().min_w(0).truncate().text_color(p.draft ? t.muted : t.foreground).child(p.title))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(p.draft ? t.muted : t.foreground).child(parsed ? parsed.subject : p.title))
           .when(p.reviewing, (e) => e.child(div().id(`git-pr-copilot-${this.prTab}-${i}`).flex_none().tooltip("Copilot is reviewing")
             .child(svg(ICON("copilot")).size(13).text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 }))))
           .when(p.unresolved > 0, (e) => e.child(h_flex().id(`git-pr-threads-${this.prTab}-${i}`).flex_none().gap(3).items_center().text_size(11).text_color(t.foreground)
             .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
             .child(svg(ICON("comment")).size(12)).child(String(p.unresolved))))
           .when(Boolean(p.checks), (e) => e.child(div().flex_none().w(7).h(7).rounded(4).bg(checkColor(t, p.checks)))))
+        .when(Boolean(parsed), (e) => e.child(h_flex().pl(19).gap(5).items_center().min_w(0)
+          .child(div().flex_shrink(1).min_w(0).truncate().px(5).h(17).flex().items_center().rounded(4)
+            .bg(tint(badgeColor, 0.14)).text_size(10.5).font_medium().text_color(badgeColor)
+            .child(`${parsed.type}(${parsed.scope})${parsed.bang}`))
+          .child(div().flex_none().h(17).flex().items_center().pb(2).text_size(11).child(parsed.gitmoji))
+          .child(div().id(`git-pr-jira-${this.prTab}-${i}`).flex_none().px(5).h(17).flex().items_center().rounded(4)
+            .bg(tint(t.foreground, 0.07)).font_family(mono).text_size(10).text_color(t.muted)
+            .when(Boolean(jiraUrl), (el) => el.cursor_pointer()
+              .hover((s) => s.bg(tint(t.accent, 0.18)).text_color(t.accent))
+              .tooltip(`Open ${parsed.jira}`)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { cx.stop_propagation(); this.closeCard(); if (/^https:\/\//.test(jiraUrl)) cx.open_url(jiraUrl); }))
+            .child(parsed.jira))))
         .child(h_flex().pl(19).gap(4).items_center().min_w(0).text_size(10.5).text_color(t.dim)
-          .child(div().flex_shrink(1).min_w(0).truncate().child(`${repo} #${p.number}`))
+          .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(repo))
+          .child(div().flex_none().child(`#${p.number}`))
           .when(!mine, (e) => e.child(div().flex_none().child(`· ${p.author}`)))
           .child(div().flex_none().child(`· ${git.ago(p.updated)}`))
           .child(div().flex_1())
-          .when(Boolean(decision), (e) => e.child(div().flex_none().text_color(decision[1]).child(decision[0]))));
+          .when(Boolean(decision), (e) => e.child(decision[2]
+            ? div().flex_none().px(5).h(16).flex().items_center().rounded(4)
+                .bg(tint(decision[1], 0.14)).text_size(10).font_medium().text_color(decision[1]).child(decision[0])
+            : div().flex_none().text_size(10.5).text_color(decision[1]).child(decision[0]))));
     };
     const list = data?.[this.prTab] ?? [];
     const say = (text, color) => div().px(8).py(8).text_size(12).text_color(color ?? t.dim).child(text);
@@ -1662,7 +1700,7 @@ export default class GitPanel extends View {
         .when(open, (e) => e.child(this.button(t, "git-prs-refresh", ICON("fetch"), r?.error && data ? `Last read failed: ${r.error}` : "Read pull requests again",
           (cx) => this.readPrs(cx), { spin: Boolean(r?.loading) }))))
       .when(open, (e) => e.child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("git-prs").absolute().inset_0().overflow_y_scroll().px(6).pb(6).children(rows))
+        .child(v_flex().id("git-prs").absolute().inset_0().overflow_y_scroll().px(6).pb(6).gap(5).children(rows))
         .child(Scrollbar.vertical("git-prs").absolute().inset_0())));
   }
 

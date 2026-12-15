@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Mod: CI strip",
+      "group": "Mod",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "ci-strip" },
+      "words": "ci github actions workflows runs builds"
+    }
+  ]
+}

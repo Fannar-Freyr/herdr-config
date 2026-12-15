@@ -3,6 +3,16 @@
   "title": "Git Panel",
   "palette": [
     {
+      "title": "Mod: Git panel",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "git-panel"
+      },
+      "group": "Mod",
+      "words": "git status commit stage"
+    },
+    {
       "title": "Git: Switch Branch",
       "command": "git-panel.branches",
       "group": "Git",

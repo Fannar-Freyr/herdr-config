@@ -4,6 +4,16 @@
   "focusable": true,
   "palette": [
     {
+      "title": "Mod: Editor",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "file-editor"
+      },
+      "group": "Mod",
+      "words": "edit file code markdown"
+    },
+    {
       "title": "Editor: Toggle Preview",
       "command": "file-editor.preview",
       "group": "Editor",

@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, checking, nextCommand } from "herdr";
+import { POLL_MS, createRadioState, pollRadio } from "./radio.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -28,12 +29,29 @@ function label(tab, lead) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.showRadio = localStorage.getItem("radio_visible") !== "false";
+    this.radio = createRadioState();
+    if (!checking()) {
+      cx.timer.every(POLL_MS, (cx) => { if (this.showRadio) pollRadio(this.radio, cx); });
+      if (this.showRadio) pollRadio(this.radio, cx);
+      cx.spawn(async (cx) => {
+        for (;;) {
+          const cmd = await nextCommand();
+          if (cmd === "toggle_radio") {
+            this.showRadio = !this.showRadio;
+            try { localStorage.setItem("radio_visible", String(this.showRadio)); } catch {}
+            if (this.showRadio) pollRadio(this.radio, cx);
+            cx.notify();
+          }
+        }
+      });
+    }
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -131,24 +149,35 @@ export default class Tabs extends View {
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
-    const panelButton = (id, label, icon) => {
-      const on = panel && !panel.hidden && body?.active === id;
-      return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-        .text_size(12).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click(() => {
-          if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-        }).child(svg(icon).size(14)).child(label);
-    };
+
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const itemRadio = this.radio.current;
+    const radioActive = itemRadio.severity !== "idle";
+    const spaceColors = [t.ansi14 ?? t.ansi6 ?? t.accent, t.ansi13 ?? t.ansi5 ?? t.accent, t.ansi11 ?? t.ansi3 ?? t.accent];
+    const sc = radioActive ? spaceColors[itemRadio.colorKey % 3] : t.dim;
+    const rc =
+      itemRadio.severity === "err" ? (t.blocked ?? t.ansi9 ?? t.accent)
+      : itemRadio.severity === "warn" ? (t.ansi11 ?? t.ansi3 ?? t.accent)
+      : itemRadio.severity === "ok" ? (t.done ?? t.ansi10 ?? t.accent)
+      : itemRadio.severity === "idle" ? t.dim
+      : t.accent;
+    const radioStrip = h_flex().flex_1().min_w(0).pl(10).pr(6).gap(6).items_center()
+      .child(div().size(5).flex_none().rounded_full().bg(radioActive ? rc : t.dim)
+        .loop("opacity", { from: 0.3, to: 1, period: radioActive ? 1000 : 2600 }))
+      .child(div().flex_none().font_family(mono).text_size(9.5).font_semibold().text_color(sc)
+        .child(`[${itemRadio.callsign}]`))
+      .child(div().flex_none().font_family(mono).text_size(9.5).font_semibold().text_color(rc)
+        .child(`${itemRadio.role}:`))
+      .child(div().min_w(0).truncate().font_family(mono).text_size(10)
+        .text_color(radioActive ? t.muted : t.dim)
+        .child(itemRadio.text));
+
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.background).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
-        .children(shown.map(item)))
-      .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Git", "mods/changes/changes.svg")))
+        .children(this.showRadio ? [...shown.map(item), radioStrip] : shown.map(item)))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/my-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/my-tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/my-tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
