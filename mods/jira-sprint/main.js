@@ -69,14 +69,15 @@ export default class JiraSprint extends View {
     this.detailError = null;
     this.detailLoading = false;
     if (checking()) return;
-    cx.spawn(async (cx) => {
-      try {
-        const raw = await readTextFile(`${appHome()}/mods/jira-sprint/local.json`);
-        if (raw) { this.local = JSON.parse(raw); cx.notify(); }
-      } catch {}
-    });
     if (this.shows()) this.refresh(cx);
     cx.timer.every(POLL, (cx) => { if (app()?.visible !== false && this.shows()) this.refresh(cx); });
+  }
+
+  async loadLocal() {
+    try {
+      const raw = await readTextFile(`${appHome()}/mods/jira-sprint/local.json`);
+      if (raw) this.local = JSON.parse(raw);
+    } catch {}
   }
 
   shows() {
@@ -93,6 +94,7 @@ export default class JiraSprint extends View {
     const scope = this.scope;
     cx.spawn(async (cx) => {
       try {
+        await this.loadLocal();
         const [site, items] = await Promise.all([fetchSite(), fetchSprint(scope)]);
         if (site) this.site = site;
         if (req !== this.req || this.scope !== scope) return;
@@ -105,10 +107,12 @@ export default class JiraSprint extends View {
       } catch (e) {
         if (req !== this.req || this.scope !== scope) return;
         this.error = String(e?.message ?? e);
+      } finally {
+        if (req === this.req) {
+          this.loading = false;
+          cx.notify();
+        }
       }
-      if (req !== this.req) return;
-      this.loading = false;
-      cx.notify();
     });
   }
 
