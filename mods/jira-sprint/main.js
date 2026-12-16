@@ -1,10 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
-import { spaces, theme, settings, run, openOverlay, checking, layout, panes, focused, setShared, window as app } from "herdr";
+import { spaces, theme, settings, run, openOverlay, checking, layout, panes, focused, setShared, window as app, appHome, readTextFile } from "herdr";
 import { fetchSite, fetchSprint, fetchDetail, relativeTime } from "./jira.js";
 
-const BOARD_URL = "https://upscaling.atlassian.net/jira/software/c/projects/ACQ/boards/791";
-const WORKTREE_REPO = "/home/fannar/projects/acquire";
 const POLL = 120000;
 
 function layoutVisible(node = layout()) {
@@ -58,6 +56,7 @@ function priorityBadge(t, priority) {
 export default class JiraSprint extends View {
   init(_props, cx) {
     this.scope = localStorage.getItem("jira.scope") || "mine";
+    this.local = {};
     this.site = null;
     this.items = checking() ? [] : null;
     this.error = null;
@@ -70,6 +69,12 @@ export default class JiraSprint extends View {
     this.detailError = null;
     this.detailLoading = false;
     if (checking()) return;
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(`${appHome()}/mods/jira-sprint/local.json`);
+        if (raw) { this.local = JSON.parse(raw); cx.notify(); }
+      } catch {}
+    });
     if (this.shows()) this.refresh(cx);
     cx.timer.every(POLL, (cx) => { if (app()?.visible !== false && this.shows()) this.refresh(cx); });
   }
@@ -282,12 +287,12 @@ export default class JiraSprint extends View {
               .on_click(() => run("space.select", { id: matched.id }))
               .child(div().size(6).rounded_full().bg(t.ansi2))
               .child(`Open space: ${matched.name}`)))
-            .when(!matched, (e) => e.child(h_flex().id("jira-new-wt").h(26).px(9).gap(5).items_center().rounded(6)
+            .when(!matched && Boolean(this.local.worktreeRepo), (e) => e.child(h_flex().id("jira-new-wt").h(26).px(9).gap(5).items_center().rounded(6)
               .bg(tint(t.foreground, 0.08)).text_size(11.5).font_medium().text_color(t.foreground).cursor_pointer()
               .hover((s) => s.bg(t.hover))
               .on_click(() => openOverlay({
                 mod: "my-worktree", kind: "dialog", width: 460, height: 340,
-                props: { folder: WORKTREE_REPO, machine: null, action: "new", base: "default", layout: true, prefill: `${key}/` },
+                props: { folder: this.local.worktreeRepo, machine: null, action: "new", base: "default", layout: true, prefill: `${key}/` },
               }))
               .child("+ New worktree"))))
           .when(Boolean(d?.assignee || d?.updated), (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim)
@@ -363,11 +368,11 @@ export default class JiraSprint extends View {
     return v_flex().id("jira-sprint").size_full().bg(t.background)
       .child(h_flex().h(36).flex_none().px(12).gap(6).items_center()
         .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child("Sprint"))
-        .child(h_flex().id("jira-board-link").size(22).items_center().justify_center().rounded(5).cursor_pointer()
+        .when(Boolean(this.local.boardUrl), (e) => e.child(h_flex().id("jira-board-link").size(22).items_center().justify_center().rounded(5).cursor_pointer()
           .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.accent))
-          .tooltip("Open ACQ: Dev board in Jira")
-          .on_click((_e, cx) => cx.open_url(BOARD_URL))
-          .child(svg(GIT_ICON("open")).size(12)))
+          .tooltip(this.local.boardLabel || "Open board in Jira")
+          .on_click((_e, cx) => cx.open_url(this.local.boardUrl))
+          .child(svg(GIT_ICON("open")).size(12))))
         .child(div().flex_1())
         .child(h_flex().p(2).gap(2).rounded(7).bg(tint(t.foreground, 0.05))
           .child(pill("mine", "Mine"))

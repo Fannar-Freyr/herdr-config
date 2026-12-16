@@ -18,6 +18,8 @@
 !/tools/
 !/vendor/
 node_modules/
+local.json
+*.local.json
 
 # Herdr's own layouts: read-only, replaced on every start
 /layouts/.state/
