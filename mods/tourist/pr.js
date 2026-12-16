@@ -4,7 +4,6 @@ import { exec, appHome } from "herdr";
 import { git } from "./git.js";
 import { guest } from "./wsl.js";
 
-const LIST_FIELDS = "number,title,author,headRefName,headRefOid,baseRefName,additions,deletions,changedFiles,isDraft";
 const VIEW_FIELDS = "number,title,body,url,author,headRefName,baseRefName,headRefOid,files,commits";
 
 /**
@@ -43,18 +42,30 @@ export async function repoName(root, on) {
   return m[1];
 }
 
+const LIST_QUERY = `query($o:String!,$n:String!){repository(owner:$o,name:$n){pullRequests(states:OPEN,first:60,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title titleHTML author{login} headRefName headRefOid baseRefName additions deletions changedFiles isDraft}}}}`;
+
 /** The repo's open pull requests, newest first. */
 export async function listPRs(root, on) {
   const repo = await repoName(root, on);
-  // LOCAL: bots' PRs (dependabot) are left out. Titles get their gitmoji from GitHub's titleHTML,
-  // read alongside (gh pr list has no such field); a failure keeps the plain titles.
+  // Single GraphQL call fetches both metadata and titleHTML (for gitmoji); bots (dependabot) filtered in JS.
   const [owner, name] = repo.split("/");
-  const html = gh(["api", "graphql", "-f", `query=query($o:String!,$n:String!){repository(owner:$o,name:$n){pullRequests(states:OPEN,first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number titleHTML}}}}`, "-F", `o=${owner}`, "-F", `n=${name}`], { cwd: root, on })
-    .then(s => new Map(JSON.parse(s).data.repository.pullRequests.nodes.map(n => [n.number, n.titleHTML])), () => new Map());
-  const list = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--search", "-author:app/dependabot", "--json", LIST_FIELDS], { cwd: root, on }));
-  const titles = await html;
-  for (const p of list) p.title = plain(titles.get(p.number), p.title);
-  return list;
+  const out = await gh(["api", "graphql", "-f", `query=${LIST_QUERY}`, "-F", `o=${owner}`, "-F", `n=${name}`], { cwd: root, on });
+  const nodes = JSON.parse(out)?.data?.repository?.pullRequests?.nodes ?? [];
+  return nodes
+    .filter((n) => n && !/^dependabot(\[bot\])?$/i.test(n.author?.login ?? ""))
+    .slice(0, 50)
+    .map((n) => ({
+      number: n.number,
+      title: plain(n.titleHTML, n.title),
+      author: n.author ? { login: n.author.login } : null,
+      headRefName: n.headRefName,
+      headRefOid: n.headRefOid,
+      baseRefName: n.baseRefName,
+      additions: n.additions,
+      deletions: n.deletions,
+      changedFiles: n.changedFiles,
+      isDraft: Boolean(n.isDraft),
+    }));
 }
 
 // GitHub's titleHTML (emoji put in for :shortcodes:) as text: tags dropped, entities read back.

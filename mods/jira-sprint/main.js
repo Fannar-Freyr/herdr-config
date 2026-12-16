@@ -1,11 +1,21 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
-import { spaces, theme, settings, run, openOverlay, checking, window as app } from "herdr";
+import { spaces, theme, settings, run, openOverlay, checking, layout, panes, focused, setShared, window as app } from "herdr";
 import { fetchSite, fetchSprint, fetchDetail, relativeTime } from "./jira.js";
 
 const BOARD_URL = "https://upscaling.atlassian.net/jira/software/c/projects/ACQ/boards/791";
 const WORKTREE_REPO = "/home/fannar/projects/acquire";
 const POLL = 120000;
+
+function layoutVisible(node = layout()) {
+  if (!node || typeof node !== "object" || node.hidden) return false;
+  if (node.content?.mod === "jira-sprint") return true;
+  if (node.type === "stack") {
+    const active = (node.children ?? []).find((c) => c.id === node.active) ?? node.children?.[0];
+    return layoutVisible(active);
+  }
+  return (node.children ?? []).some((c) => layoutVisible(c));
+}
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const GIT_ICON = (name) => `mods/git-panel/${name}.svg`;
 const tint = (c, a) => `${String(c).slice(0, 7)}${Math.round(a * 255).toString(16).padStart(2, "0")}`;
@@ -52,18 +62,27 @@ export default class JiraSprint extends View {
     this.items = checking() ? [] : null;
     this.error = null;
     this.loading = false;
+    this.req = 0;
+    this.lastAt = 0;
     this.folded = new Set(JSON.parse(localStorage.getItem("jira.folded") ?? '["Done"]'));
     this.selected = null; // ticket key when viewing details
     this.details = new Map();
     this.detailError = null;
     this.detailLoading = false;
     if (checking()) return;
-    this.refresh(cx);
-    cx.timer.every(POLL, (cx) => { if (app()?.visible !== false) this.refresh(cx); });
+    if (this.shows()) this.refresh(cx);
+    cx.timer.every(POLL, (cx) => { if (app()?.visible !== false && this.shows()) this.refresh(cx); });
   }
 
-  refresh(cx) {
-    if (this.loading) return;
+  shows() {
+    if (layoutVisible()) return true;
+    const tab = focused()?.tab;
+    return Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "jira-sprint");
+  }
+
+  refresh(cx, { force = false } = {}) {
+    if (this.loading && !force) return;
+    const req = ++this.req;
     this.loading = true;
     cx.notify();
     const scope = this.scope;
@@ -71,13 +90,18 @@ export default class JiraSprint extends View {
       try {
         const [site, items] = await Promise.all([fetchSite(), fetchSprint(scope)]);
         if (site) this.site = site;
-        if (this.scope === scope) {
-          this.items = items;
-          this.error = null;
-        }
+        if (req !== this.req || this.scope !== scope) return;
+        this.items = items;
+        const active = items.filter((i) => !/done|closed|resolved/i.test(i.status ?? "")).length;
+        const blocked = items.filter((i) => /block/i.test(i.status ?? "")).length;
+        setShared("jira.summary", { total: items.length, active, blocked, items: items.slice(0, 6).map((i) => `${i.key} ${i.status ?? ""}`.trim()) });
+        this.error = null;
+        this.lastAt = Date.now();
       } catch (e) {
-        if (this.scope === scope) this.error = String(e?.message ?? e);
+        if (req !== this.req || this.scope !== scope) return;
+        this.error = String(e?.message ?? e);
       }
+      if (req !== this.req) return;
       this.loading = false;
       cx.notify();
     });
@@ -90,8 +114,7 @@ export default class JiraSprint extends View {
     this.selected = null;
     this.items = null;
     this.error = null;
-    this.loading = false;
-    this.refresh(cx);
+    this.refresh(cx, { force: true });
   }
 
   toggleFold(status, cx) {
@@ -291,7 +314,11 @@ export default class JiraSprint extends View {
         .child(Scrollbar.vertical("jira-detail-scroll").absolute().inset_0()));
   }
 
-  render() {
+  render(cx) {
+    if (!checking() && !this.loading && !this.refreshQueued && (this.items === null || Date.now() - this.lastAt >= POLL)) {
+      this.refreshQueued = true;
+      cx.timer.after(0, (cx) => { this.refreshQueued = false; if (this.shows()) this.refresh(cx); });
+    }
     const t = theme();
     const mono = settings().font_family ?? "JetBrains Mono";
     const spList = spaces();

@@ -1027,9 +1027,33 @@ export default class GitPanel extends View {
   floatDiff(path, group) {
     const source = this.source();
     if (!source || !this.root) return;
+    let seed = null;
+    if (source.kind === "work") {
+      const st = this.status;
+      const staged = st.staged.map((f) => ({ ...f, ...(this.stats.staged[f.path] ?? {}) }));
+      const unstaged = st.unstaged.map((f) => ({ ...f, ...(this.stats.unstaged[f.path] ?? {}) }));
+      const groups = [
+        ...(staged.length ? [{ id: "staged", label: "Staged", files: staged }] : []),
+        ...(unstaged.length ? [{ id: "unstaged", label: staged.length ? "Not staged" : "Changes", files: unstaged }] : []),
+      ];
+      if (groups.length) seed = { groups, head: { branch: st.branch, refs: [["HEAD", st.oid]] } };
+    } else if (source.kind === "commit" || source.kind === "stash") {
+      const d = this.details.get(source.sha);
+      if (d?.files?.length) {
+        const tracked = d.files.filter((f) => !f.untracked);
+        const untracked = d.files.filter((f) => f.untracked).map((f) => ({ path: f.path, mark: "U" }));
+        const groups = [
+          ...(tracked.length ? [{ id: "files", label: "Files", files: tracked }] : []),
+          ...(untracked.length ? [{ id: "untracked", label: "Untracked", files: untracked }] : []),
+        ];
+        if (groups.length && (source.kind === "stash" || source.parent)) {
+          seed = { groups, from: source.kind === "stash" ? `${source.sha}^` : source.parent };
+        }
+      }
+    }
     openOverlay({
       mod: DIFF, kind: "window", key: "git-diff-float",
-      props: { float: true, size: FLOAT_DIFF, tab: focused()?.tab ?? null, request: { root: this.root, on: this.on ?? null, source, path, group: group ?? null } },
+      props: { float: true, size: FLOAT_DIFF, tab: focused()?.tab ?? null, request: { root: this.root, on: this.on ?? null, source, path, group: group ?? null, ...(seed ? { seed } : {}) } },
     });
   }
 

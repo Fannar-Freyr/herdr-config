@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { settings } from "herdr";
+import { settings, checking } from "herdr";
 
 // A snail that crawls across the status bar's empty middle. Each crawl is a native `left`
 // transition; script only runs at the few points where the motion changes.
@@ -165,6 +165,7 @@ export class Snail {
 
   // Follows the agents: asleep while every one is idle; nags when one turns blocked or done.
   sync(list, cx) {
+    if (checking()) return;
     const sleepy = list.every((a) => a.status === "idle");
     const before = this.statuses;
     this.statuses = new Map(list.map((a) => [a.address, a.status]));

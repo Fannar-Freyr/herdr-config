@@ -1,8 +1,18 @@
 import { View, div, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, settings, theme, checking, props, run, window as app } from "herdr";
+import { agents, settings, theme, checking, props, run, shared, layout, window as app } from "herdr";
 import { MODES, alpha, cached, specLevel, createLife, tickLife, paintLifeCell } from "./modes.js";
 import { createRadio, shouldPollRadio, pollRadio } from "./radio.js";
+
+function hasSharedRadio() {
+  if (shared("radio.owner")?.active !== true) return false;
+  const walk = (n) => {
+    if (!n || typeof n !== "object" || n.hidden) return false;
+    if (n.content?.mod === "my-tabs") return true;
+    return (n.children ?? []).some(walk);
+  };
+  return walk(layout());
+}
 
 const FRAME_MS = 33; // ~30 fps, frame-gated via timer.after so ticks never pile up
 const PALETTE_COUNT = 4;
@@ -132,10 +142,15 @@ export default class SynthScope extends View {
       }
     } else if (this.mode === "life") {
       tickLife(this.life, dt, this.lifeSpeed);
-    } else if (this.mode === "radio" && !this.radio.hoveredId && shouldPollRadio(this.radio, now)) {
-      cx.spawn(async (cx) => {
-        if (await pollRadio(this.radio)) cx.notify();
-      });
+    } else if (this.mode === "radio") {
+      // Radio canvas is static scanlines; only poll on a slow fallback when topbar radio is off.
+      if (!hasSharedRadio() && !this.radio.hoveredId && shouldPollRadio(this.radio, now)) {
+        cx.spawn(async (cx) => {
+          if (await pollRadio(this.radio)) cx.notify();
+        });
+      }
+      cx.timer.after(1000, (cx) => this.step(cx));
+      return;
     }
 
     cx.timer.after(FRAME_MS, (cx) => this.step(cx));
@@ -146,7 +161,7 @@ export default class SynthScope extends View {
     this.mode = id;
     this.menuOpen = false;
     localStorage.setItem("synth.mode", id);
-    if (id === "radio" && !checking()) {
+    if (id === "radio" && !checking() && !hasSharedRadio()) {
       this.radio.lastPoll = 0;
       cx.spawn(async (cx) => {
         if (await pollRadio(this.radio)) cx.notify();
@@ -224,6 +239,11 @@ export default class SynthScope extends View {
         .child(m.label)
         .when(on, (e) => e.child(div().size(4).rounded_full().bg(pal.a)));
     };
+
+    const sharedFeed = this.mode === "radio" && hasSharedRadio() ? shared("radio.feed") : null;
+    if (sharedFeed?.items?.length && !this.radio.hoveredId) {
+      this.radio.log = sharedFeed.items;
+    }
 
     const hoveredRadio = this.mode === "radio" && this.radio.hoveredId
       ? this.radio.log.find((d) => d.id === this.radio.hoveredId)

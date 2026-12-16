@@ -3,9 +3,45 @@
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, shared, setShared } from "herdr";
+
+// LOCAL: predefined space marks from mods/my-spaces/marks/ (8 per row in the space menu).
+const SPACE_MARKS = [
+  ["orb-cobalt", "Cobalt orb"],
+  ["orb-emerald", "Emerald orb"],
+  ["orb-ruby", "Ruby orb"],
+  ["orb-gold", "Gold orb"],
+  ["orb-pearl", "Pearl orb"],
+  ["vapor", "Vapor"],
+  ["outrun", "Outrun"],
+  ["cyber", "Cyber"],
+  ["miami", "Miami"],
+  ["holo", "Holo"],
+  ["plasma", "Plasma"],
+  ["acid", "Acid"],
+  ["lava", "Lava"],
+  ["aurora", "Aurora"],
+  ["sherbet", "Sherbet"],
+  ["oil-slick", "Oil slick"],
+  ["eclipse", "Eclipse"],
+  ["toxic", "Toxic"],
+  ["glitch", "Glitch"],
+  ["thermal", "Thermal"],
+  ["nebula", "Nebula"],
+  ["prism", "Prism"],
+  ["mercury", "Mercury"],
+  ["matcha", "Matcha"],
+  ["blood-moon", "Blood moon"],
+  ["disco", "Disco"],
+  ["ansi6", "Teal"],
+  ["ansi3", "Sunset"],
+  ["ansi4", "Indigo"],
+  ["ansi5", "Orchid"],
+  ["ansi2", "Meadow"],
+  ["ansi1", "Rose"],
+];
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -64,6 +100,7 @@ function items(p, git) {
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        ["Icon", "space.icon", { id: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ["Close", "space.close", { id: tg.id }],
@@ -143,11 +180,13 @@ function shortcut(name, args) {
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
-    this.git = null;
+    const p = props();
+    const hasGit = Boolean(p && Object.prototype.hasOwnProperty.call(p, "git"));
+    this.git = hasGit ? p.git : null;
+    this.pickingIcon = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    const p = props();
-    const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
+    const space = !hasGit && p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
     if (folder)
       cx.spawn(async (cx) => {
@@ -159,14 +198,100 @@ export default class Menu extends View {
   choose(i, cx) {
     const it = items(props(), this.git)[i];
     if (!it) return;
+    if (it[1] === "space.icon") {
+      this.pickingIcon = true;
+      cx.notify();
+      return;
+    }
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "my-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460, height: 270 } : { width: 460, height: 340 }), props: it[2] }); // LOCAL: my-worktree
     else run(it[1], it[2]);
   }
 
+  renderIconPicker(t, spaceId) {
+    const current = (shared("space.colors") ?? {})[spaceId] ?? "ansi6";
+    const row = (slice, ri) =>
+      h_flex()
+        .gap(2)
+        .children(
+          slice.map(([key, label]) => {
+            const active = current === key;
+            return div()
+              .id(`mark-${ri}-${key}`)
+              .size(24)
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(6)
+              .cursor_pointer()
+              .border_1()
+              .border_color(active ? t.accent : "#00000000")
+              .when(active, (s) => s.bg(t.selected))
+              .hover((s) => s.bg(t.hover))
+              .tooltip(label)
+              .on_click((_e, cx) => {
+                const colors = { ...(shared("space.colors") ?? {}), [spaceId]: key };
+                setShared("space.colors", colors);
+                cx.notify();
+              })
+              .child(image(`mods/my-spaces/marks/${key}.svg`).size(20).flex_none());
+          }),
+        );
+    const rows = [];
+    for (let i = 0; i < SPACE_MARKS.length; i += 8) rows.push(SPACE_MARKS.slice(i, i + 8));
+    return v_flex()
+      .id("menu-icons")
+      .track_focus(this.handle)
+      .w_full()
+      .min_h(0)
+      .p(5)
+      .bg(t.popover)
+      .text_size(12.8)
+      .on_key_down((e, cx) => {
+        if (e.key === "left" || e.key === "backspace") {
+          this.pickingIcon = false;
+          cx.notify();
+        } else if (e.key === "escape") {
+          closeOverlay(props().overlay);
+        }
+      })
+      .child(
+        h_flex()
+          .id("mark-back")
+          .h(28)
+          .px(6)
+          .gap(6)
+          .rounded(6)
+          .items_center()
+          .cursor_pointer()
+          .text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => {
+            this.pickingIcon = false;
+            cx.notify();
+          })
+          .child(div().text_size(13).child("‹"))
+          .child(div().text_size(12.2).font_medium().child("Icon")),
+      )
+      .child(div().mx(5).my(4).h(1).bg(t.border))
+      .child(
+        v_flex()
+          .px(3)
+          .pt(2)
+          .pb(3)
+          .gap(4)
+          .children(rows.map((slice, ri) => row(slice, ri))),
+      );
+  }
+
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git);
+    const p = props();
+    if (this.pickingIcon && p?.tab === "space" && p?.target?.id) {
+      return this.renderIconPicker(t, p.target.id);
+    }
+    const list = items(p, this.git);
+    const spaceColor = p?.tab === "space" && p?.target?.id ? (shared("space.colors") ?? {})[p.target.id] ?? "ansi6" : null;
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -178,7 +303,7 @@ export default class Menu extends View {
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (e.key === "enter") this.choose(this.at, cx);
+        else if (e.key === "enter" || (e.key === "right" && list[this.at]?.[1] === "space.icon")) this.choose(this.at, cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.notify();
@@ -199,9 +324,17 @@ export default class Menu extends View {
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(
+              it[1] === "space.icon" && spaceColor && !spaceColor.startsWith("#")
+                ? image(`mods/my-spaces/marks/${spaceColor}.svg`).size(15).flex_none()
+                : svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted),
+            )
             .child(div().flex_1().child(it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(
+              it[1] === "space.icon"
+                ? div().text_size(13).text_color(t.dim).child("›")
+                : div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])),
+            )),
         ),
       );
   }

@@ -1,10 +1,20 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, theme, settings, run, notify, checking, window as app } from "herdr";
+import { spaces, theme, settings, run, notify, checking, layout, panes, focused, window as app } from "herdr";
 import { DEFAULT_REPO, fetchRuns, fetchFailedJobs, rerunFailed, groupByBranch, fmtDuration, fmtAgo } from "./ci.js";
 
 const POLL_IDLE = 60000;
 const POLL_RUNNING = 20000;
+
+function layoutVisible(node = layout()) {
+  if (!node || typeof node !== "object" || node.hidden) return false;
+  if (node.content?.mod === "ci-strip") return true;
+  if (node.type === "stack") {
+    const active = (node.children ?? []).find((c) => c.id === node.active) ?? node.children?.[0];
+    return layoutVisible(active);
+  }
+  return (node.children ?? []).some((c) => layoutVisible(c));
+}
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const GIT_ICON = (name) => `mods/git-panel/${name}.svg`;
 const ORBIT = "mods/my-agents/orbit.svg";
@@ -29,6 +39,8 @@ export default class CiStrip extends View {
     this.runs = checking() ? [] : null;
     this.error = null;
     this.loading = false;
+    this.busy = false;
+    this.etag = null;
     this.lastAt = 0;
     this.inspect = null; // failed run object when inspecting
     this.failedJobs = null;
@@ -36,28 +48,50 @@ export default class CiStrip extends View {
     this.inspectLoading = false;
     this.rerunning = false;
     if (checking()) return;
-    this.refresh(cx);
+    if (this.shows()) this.refresh(cx, { manual: true });
     cx.timer.every(5000, (cx) => {
-      if (app()?.visible === false || this.loading) return;
+      if (app()?.visible === false || !this.shows() || this.busy) return;
       const anyRunning = (this.runs ?? []).some((r) => r.state === "running");
       if (Date.now() - this.lastAt >= (anyRunning ? POLL_RUNNING : POLL_IDLE)) this.refresh(cx);
     });
   }
 
-  refresh(cx) {
-    if (this.loading) return;
-    this.loading = true;
-    cx.notify();
+  shows() {
+    if (layoutVisible()) return true;
+    const tab = focused()?.tab;
+    return Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "ci-strip");
+  }
+
+  refresh(cx, { manual = false } = {}) {
+    if (this.busy) return;
+    this.busy = true;
+    if (manual || this.runs === null) {
+      this.loading = true;
+      cx.notify();
+    }
+    const prevEtag = this.etag;
     cx.spawn(async (cx) => {
+      let changed = false;
       try {
-        this.runs = await fetchRuns(DEFAULT_REPO);
-        this.error = null;
+        const res = await fetchRuns(DEFAULT_REPO, undefined, { etag: prevEtag, force: manual });
+        this.etag = res.etag ?? this.etag;
+        if (!res.unchanged) {
+          this.runs = res.runs;
+          changed = true;
+        }
+        if (this.error !== null) {
+          this.error = null;
+          changed = true;
+        }
       } catch (e) {
         this.error = String(e?.message ?? e);
+        changed = true;
       }
+      const wasLoading = this.loading;
+      this.busy = false;
       this.loading = false;
       this.lastAt = Date.now();
-      cx.notify();
+      if (changed || wasLoading) cx.notify();
     });
   }
 
@@ -192,7 +226,11 @@ export default class CiStrip extends View {
         .child(Scrollbar.vertical(`ci-card-list-${idx}`).absolute().inset_0()));
   }
 
-  render() {
+  render(cx) {
+    if (!checking() && !this.busy && !this.refreshQueued && (this.runs === null || Date.now() - this.lastAt >= POLL_IDLE)) {
+      this.refreshQueued = true;
+      cx.timer.after(0, (cx) => { this.refreshQueued = false; if (this.shows()) this.refresh(cx); });
+    }
     const t = theme();
     const mono = settings().font_family ?? "JetBrains Mono";
     if (this.inspect) return this.renderInspect(t, mono);
@@ -233,7 +271,7 @@ export default class CiStrip extends View {
         .child(h_flex().id("ci-refresh").size(22).items_center().justify_center().rounded(5).cursor_pointer()
           .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip(this.error && this.runs ? `Last refresh failed: ${this.error}` : "Refresh workflow runs")
-          .on_click((_e, cx) => this.refresh(cx))
+          .on_click((_e, cx) => this.refresh(cx, { manual: true }))
           .child(this.loading ? svg(GIT_ICON("fetch")).size(11).spin(900) : svg(GIT_ICON("fetch")).size(11))))
       .child(div().flex_1().min_h(0).relative()
         .child(this.error && !this.runs ? say(`Could not load runs: ${this.error}`, t.ansi1)

@@ -8,7 +8,40 @@ import { Dashboard } from "./dashboard.js";
 // 1 AIC = 1e9 nano-AIU, the unit the CLI's own "Session: N AIC used" counts.
 const POLL = 30000;
 const NANO = 1e9;
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const MARK = {
+  "orb-cobalt": "#3b82f6",
+  "orb-emerald": "#10b981",
+  "orb-ruby": "#ef4444",
+  "orb-gold": "#f59e0b",
+  "orb-pearl": "#cbd5e1",
+  outrun: "#f43f5e",
+  cyber: "#06b6d4",
+  miami: "#2dd4bf",
+  holo: "#c084fc",
+  plasma: "#8b5cf6",
+  "oil-slick": "#10b981",
+  eclipse: "#f59e0b",
+  toxic: "#84cc16",
+  glitch: "#e11d48",
+  thermal: "#f97316",
+  nebula: "#a855f7",
+  prism: "#38bdf8",
+  mercury: "#94a3b8",
+  matcha: "#65a30d",
+  "blood-moon": "#dc2626",
+  disco: "#e879f9",
+  acid: "#a3e635",
+  vapor: "#ec4899",
+  lava: "#f97316",
+  aurora: "#14b8a6",
+  sherbet: "#fb7185",
+  ansi6: "#22a99a",
+  ansi3: "#e3814f",
+  ansi4: "#5b8def",
+  ansi5: "#8b7cf6",
+  ansi2: "#3fae6a",
+  ansi1: "#d9649a",
+};
 
 const midnight = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return Math.floor(d.getTime() / 1000); };
 const aic = (n) => { const v = n / NANO; return v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2); };
@@ -149,12 +182,12 @@ export default class AiUsage extends View {
     const sidebar = Boolean(props()?.sidebar);
     const narrow = width < 290, compact = height < 260;
     const root = v_flex().id("ai-usage").size_full().bg(t.background).px(narrow ? 9 : 14).py(8).gap(compact ? 6 : 10).text_size(12)
-      .when(sidebar, el => el.border_t(1).border_color(t.border))
+      .when(sidebar, el => el.border_t(1).border_b(1).border_color(t.border))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); });
     if (width < 110) {
       const total = (this.sessions ?? []).reduce((a, s) => a + sum(s.hours)[0], 0);
       return v_flex().id("ai-usage").size_full().bg(t.background).items_center().justify_center().px(4)
-        .when(sidebar, el => el.border_t(1).border_color(t.border))
+        .when(sidebar, el => el.border_t(1).border_b(1).border_color(t.border))
         .on_size_change((size, cx) => { this.size = size; cx.notify(); })
         .child(v_flex().id("usage-rail").w_full().py(6).items_center().rounded(6).cursor_pointer()
           .hover(s => s.bg(t.hover))
@@ -194,12 +227,13 @@ export default class AiUsage extends View {
           .child(div().flex_none().child(`${total[5]} calls`))
           .when(live > 0, el => el.child(div().size(5).flex_none().rounded_full().bg(t.ansi2))
             .child(div().flex_none().child(tiny ? String(live) : `${live} live`)))))
-      .when(height >= 165, el => el.child(this.chart(t, start, compact ? 24 : 38)))
-      .when(!compact && width >= 215, el => el.child(div().id("usage-cache").flex_none().text_size(11).text_color(t.muted)
+      .when(sidebar || height >= 165, el => el.child(this.chart(t, start, sidebar ? 28 : compact ? 24 : 38)))
+      .when(!sidebar && !compact && width >= 215, el => el.child(div().id("usage-cache").flex_none().text_size(11).text_color(t.muted)
         .tooltip("Share of input tokens read from the prompt cache").child(tokenInfo)))
-      .child(div().flex_none().h(1).bg(t.border))
-      .child(v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scroll().gap(1)
-        .children(groups.length ? groups.map(g => this.groupRow(t, g, total[0], narrow)) : [say("No Copilot usage today")]))
+      .when(!sidebar, el => el
+        .child(div().flex_none().h(1).bg(t.border))
+        .child(v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scroll().gap(1)
+          .children(groups.length ? groups.map(g => this.groupRow(t, g, total[0], narrow)) : [say("No Copilot usage today")])))
       .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(10).text_color(t.ansi1).truncate().child(this.error)));
   }
 }

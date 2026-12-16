@@ -1,6 +1,14 @@
-import { agents, hc, window as app } from "herdr";
+import { agents, hc, setShared, window as app } from "herdr";
 
 export const POLL_MS = 3000;
+const MAX_LOG = 18;
+
+function nowStamp() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
 
 function callsign(spaceName) {
   const raw = String(spaceName || "SYS").trim();
@@ -49,6 +57,7 @@ function classify(agent, text, lastPick) {
       key: "blocked",
       role: "OVERLORD",
       severity: "warn",
+      raw: lastLine,
       text: pick(lastPick, "blocked", [
         "Crew awaiting executive clearance on sector terminal.",
         "Airlock interlock engaged. Standing by for commander sign-off.",
@@ -68,6 +77,7 @@ function classify(agent, text, lastPick) {
       key: `err:${file || errMatch[1]}`,
       role: "WARNING",
       severity: "err",
+      raw: tail.find((l) => /error|failed/i.test(l)) || lastLine,
       text: file
         ? pick(lastPick, "err-file", [
             `Hull breach detected in ${file} (${n} ${unit}).`,
@@ -90,6 +100,7 @@ function classify(agent, text, lastPick) {
       key: "pass",
       role: "GUIDANCE",
       severity: "ok",
+      raw: [...tail].reverse().find((l) => /passed|PASS/i.test(l)) || lastLine,
       text: pick(lastPick, "pass", [
         "All green across the board. Trajectory nominal.",
         "Telemetry clean. Every subsystem reporting five-by-five.",
@@ -106,6 +117,7 @@ function classify(agent, text, lastPick) {
       key: "build",
       role: "ENG",
       severity: "info",
+      raw: buildLine,
       text: pick(lastPick, "build", [
         "Igniting main thrusters. Holding breath for type-check telemetry...",
         "Spinning up compiler turbines. Monitoring chamber pressure...",
@@ -124,6 +136,7 @@ function classify(agent, text, lastPick) {
       key: "git",
       role: "AUDITOR",
       severity: "info",
+      raw: gitLine,
       text: count
         ? pick(lastPick, "git-n", [
             `Inspecting structural welds across ${count} modified lines.`,
@@ -147,6 +160,7 @@ function classify(agent, text, lastPick) {
       key: `edit:${file}`,
       role: "FLIGHT",
       severity: "info",
+      raw: editLine,
       text: pick(lastPick, "edit", [
         `Performing delicate hull surgery on ${file}.`,
         `Re-wiring avionics harness inside ${file}.`,
@@ -165,6 +179,7 @@ function classify(agent, text, lastPick) {
       key: `grep:${qm ? qm[1] : "sector"}`,
       role: "CAPCOM",
       severity: "info",
+      raw: grepLine,
       text: qm
         ? pick(lastPick, "grep-q", [
             `Sweeping sectors for all traces of "${qm[1]}"...`,
@@ -190,6 +205,7 @@ function classify(agent, text, lastPick) {
       key: `read:${file || n}`,
       role: "INTEL",
       severity: "info",
+      raw: readLines[readLines.length - 1],
       text: n > 1
         ? pick(lastPick, "read-n", [
             `Absorbing ${n} schematics. Situational awareness rising.`,
@@ -211,6 +227,7 @@ function classify(agent, text, lastPick) {
       key: "done",
       role: "GUIDANCE",
       severity: "ok",
+      raw: lastLine,
       text: pick(lastPick, "done", [
         "Mission objective secured. Holding station in orbit.",
         "Burn complete. Thrusters cut, drifting in parking orbit.",
@@ -226,6 +243,7 @@ function classify(agent, text, lastPick) {
       key: `work:${lastLine.slice(0, 24)}`,
       role: "CAPCOM",
       severity: "info",
+      raw: lastLine,
       text: pick(lastPick, "work", [
         "Active burn in progress. Monitoring guidance telemetry...",
         "Computing orbital solution across local subsystems...",
@@ -241,18 +259,35 @@ function classify(agent, text, lastPick) {
 }
 
 export function createRadioState() {
+  const initial = {
+    id: 1,
+    time: nowStamp(),
+    callsign: "SYS",
+    colorKey: 0,
+    role: "DEEP SPACE",
+    severity: "idle",
+    text: "All channels quiet. Monitoring background radiation.",
+    raw: "No active agent transmissions",
+    address: null,
+  };
   return {
     lastPick: new Map(),
     lastByAgent: new Map(),
     polling: false,
-    current: {
-      callsign: "SYS",
-      colorKey: 0,
-      role: "DEEP SPACE",
-      severity: "idle",
-      text: "All channels quiet. Monitoring background radiation.",
-    },
+    nextId: 2,
+    log: [initial],
+    current: initial,
   };
+}
+
+function pushRadio(state, entry) {
+  if (state.log.length === 1 && state.log[0].role === "DEEP SPACE" && entry.role !== "DEEP SPACE") {
+    state.log = [];
+  }
+  state.log.unshift(entry);
+  if (state.log.length > MAX_LOG) state.log.length = MAX_LOG;
+  state.current = state.log[0];
+  setShared("radio.feed", { current: state.current, items: state.log.slice(0, MAX_LOG), seq: state.nextId });
 }
 
 export function pollRadio(state, cx) {
@@ -268,7 +303,9 @@ export function pollRadio(state, cx) {
 
       if (active.length === 0) {
         if (state.current.role !== "DEEP SPACE") {
-          state.current = {
+          pushRadio(state, {
+            id: state.nextId++,
+            time: nowStamp(),
             callsign: "SYS",
             colorKey: 0,
             role: "DEEP SPACE",
@@ -279,12 +316,15 @@ export function pollRadio(state, cx) {
               "All bays dark. Sonar sweeping empty water.",
               "Zero active burns. Holding low-power watch mode.",
             ]),
-          };
+            raw: `${list.length} agent${list.length === 1 ? "" : "s"} idle`,
+            address: null,
+          });
           cx.notify();
         }
         return;
       }
 
+      let changed = false;
       for (const ag of active) {
         let output = "";
         try {
@@ -305,6 +345,7 @@ export function pollRadio(state, cx) {
               key: `loop:${d.key}`,
               role: "FLIGHT",
               severity: "warn",
+              raw: d.raw,
               text: pick(state.lastPick, "loop", [
                 "Guidance computer is arguing with itself. Standing by...",
                 "Autopilot oscillating on same waypoint. Holding breath...",
@@ -320,16 +361,20 @@ export function pollRadio(state, cx) {
           state.lastByAgent.set(ag.address, { key: d.key, repeat: 1 });
         }
 
-        state.current = {
+        pushRadio(state, {
+          id: state.nextId++,
+          time: nowStamp(),
           callsign: callsign(ag.space_name),
           colorKey: spaceColorKey(ag.space),
           role: d.role,
           severity: d.severity,
           text: d.text,
-        };
-        cx.notify();
-        break;
+          raw: d.raw,
+          address: ag.address,
+        });
+        changed = true;
       }
+      if (changed) cx.notify();
     } finally {
       state.polling = false;
     }

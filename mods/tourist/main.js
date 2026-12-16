@@ -14,7 +14,7 @@
 //   views/        the setup, tour, planning and error screens
 import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle } from "gpui-base";
-import { nextCommand, panes, props, run, notify, shared, setShared, focused, closeOverlay, checking } from "herdr";
+import { nextCommand, panes, props, run, notify, shared, setShared, focused, closeOverlay, checking, window as app } from "herdr";
 import { colors, SIZE, paneBackground, seeThroughOpacity } from "./kit/theme.js";
 import { SCOPES, PASSES, SPLIT_WIDTH, SHORTCUTS, depthsFor } from "./constants.js";
 import { Shortcuts } from "./kit/shortcuts.js";
@@ -180,6 +180,7 @@ export default class Tourist extends View {
     this.handle = cx.focus_handle();
     // The pane isn't drawn yet, so focus again once it is.
     this.handle.focus();
+    if (checking()) return;
     cx.timer.after(50, () => { if (!this.typing) this.handle.focus(); });
     cx.timer.after(400, () => { if (!this.typing) this.handle.focus(); });
     // "Open in full screen": once the pane is there, zoom it to fill its tab (z zooms back). Zoom is
@@ -195,8 +196,12 @@ export default class Tourist extends View {
     cx.spawn(async cx => { await this.detect(cx); cx.notify(); });
     if (this.ticketReviewActive) {
       // The ticket file can change while this tab is in the background or the board is closed.
-      cx.timer.every(10000, cx => this.pollTicket(cx));
-      cx.timer.every(30000, cx => { if (this.ticketReviewActive && this.ticketTour()) { this.loadChecks(cx); this.loadThreads(cx); } });
+      cx.timer.every(10000, cx => { if (app()?.visible !== false) this.pollTicket(cx); });
+      cx.timer.every(30000, cx => {
+        if (app()?.visible === false) return;
+        if (this.drawnIn && this.drawnIn !== focused()?.tab) return;
+        if (this.ticketReviewActive && this.ticketTour()) { this.loadChecks(cx); this.loadThreads(cx); }
+      });
     }
   }
 
@@ -1487,6 +1492,8 @@ export default class Tourist extends View {
 
   render(cx) {
     if (this.launcher) return v_flex();
+    const tab = focused()?.tab;
+    if (tab) this.drawnIn = tab;
     this.syncTicketReview(cx);
     const t = colors();
     const root = v_flex().id("tourist").relative().track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))

@@ -10,7 +10,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import * as dev from "./dev.js";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings } from "herdr";
+import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, checking } from "herdr";
 
 // my-status builds the space with the default space layout profile (space-layouts.js).
 function newSpaceWithLayout(args) {
@@ -76,11 +76,45 @@ async function both(a, b) {
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const MARK = {
+  "orb-cobalt": "#3b82f6",
+  "orb-emerald": "#10b981",
+  "orb-ruby": "#ef4444",
+  "orb-gold": "#f59e0b",
+  "orb-pearl": "#cbd5e1",
+  outrun: "#f43f5e",
+  cyber: "#06b6d4",
+  miami: "#2dd4bf",
+  holo: "#c084fc",
+  plasma: "#8b5cf6",
+  "oil-slick": "#10b981",
+  eclipse: "#f59e0b",
+  toxic: "#84cc16",
+  glitch: "#e11d48",
+  thermal: "#f97316",
+  nebula: "#a855f7",
+  prism: "#38bdf8",
+  mercury: "#94a3b8",
+  matcha: "#65a30d",
+  "blood-moon": "#dc2626",
+  disco: "#e879f9",
+  acid: "#a3e635",
+  vapor: "#ec4899",
+  lava: "#f97316",
+  aurora: "#14b8a6",
+  sherbet: "#fb7185",
+  ansi6: "#22a99a",
+  ansi3: "#e3814f",
+  ansi4: "#5b8def",
+  ansi5: "#8b7cf6",
+  ansi2: "#3fae6a",
+  ansi1: "#d9649a",
+};
 
-// The disc's gradient per stored color: `marks/<name>.svg`, two neighbouring hues, light at the
-// top left, drawn as an image in the mark's 20 px box (paint_path fills only a gradient's first stop).
-const GRADIENT = new Set(["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"]);
+// The disc's gradient per stored color: `marks/<name>.svg`, drawn as an image in the
+// mark's 20 px box (paint_path fills only a gradient's first stop).
+const PALETTE = Object.keys(MARK);
+const GRADIENT = new Set(PALETTE);
 
 // A leading emoji in a space name (same rule in spaces and picker).
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
@@ -178,15 +212,40 @@ export default class Spaces extends View {
     try { this.foldedGroups = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.foldedGroups = new Set(); }
     this.groupMenu = null;
     this.groupOf = {}; // space -> its group's key, as last listed
+    this.moveQueued = false;
+    this.colorQueued = false;
+    if (checking()) return;
     this.refreshMachines(cx);
-    cx.timer.every(15000, cx => this.refreshMachines(cx));
+    cx.timer.every(15000, cx => { if (window()?.visible !== false) this.refreshMachines(cx); });
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
   }
 
+  close() {
+    for (const pending of this.watching?.values() ?? []) pending?.cancel?.();
+    this.watching?.clear?.();
+  }
+
+  ensureColors(sp) {
+    const ids = new Set(sp.map(p => p.id));
+    const current = shared("space.colors") ?? {};
+    const kept = Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id)));
+    let changed = Object.keys(kept).length !== Object.keys(current).length;
+    for (const p of sp) {
+      if (kept[p.id] || p.name === "~") continue;
+      const uses = c => Object.values(kept).filter(v => v === c).length;
+      kept[p.id] = PALETTE.reduce((best, c) => uses(c) < uses(best) ? c : best);
+      changed = true;
+    }
+    if (changed) setShared("space.colors", kept);
+    return kept;
+  }
+
   checkNew(cx) {
+    if (window()?.visible === false) return;
     const now = Date.now();
     const sp = spaces();
+    this.ensureColors(sp);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
@@ -228,7 +287,7 @@ export default class Spaces extends View {
       if (ready && this.ready[m.name] === false) for (const k of keys) if (JSON.parse(k)[0] === m.name) due.add(k);
       this.ready[m.name] = ready;
     }
-    if (window().active) {
+    if (window()?.active) {
       for (const k of keys) {
         const asks = this.git[k] || this.unsure.has(k);
         if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
@@ -377,8 +436,12 @@ export default class Spaces extends View {
   }
 
   menu(w) {
+    const key = where(w, panes());
+    const hasGit = Object.prototype.hasOwnProperty.call(this.git, key);
+    const g = this.git[key];
+    const git = hasGit ? (g ? (g.linked ? "linked" : "main") : null) : undefined;
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "my-menu", kind: "popup", width: 222, height: 260, props: { tab: "space", target: { id: w.id }, ...(hasGit ? { git } : {}) } });
   }
 
   orderingDue(now) {
@@ -388,7 +451,7 @@ export default class Spaces extends View {
 
   // Spaces in order, each repo's (main checkout and worktrees) or folder's together,
   // groups where their first space was. Each row carries its group.
-  ordered() {
+  ordered(cx) {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
@@ -415,24 +478,28 @@ export default class Spaces extends View {
     const key = JSON.stringify([order, target, machines()]);
     if (order.every((id, i) => id === target[i])) {
       this.ordering = null;
-    } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
-      const moved = new Set();
-      this.ordering = { key, at: Date.now(), machines: [] };
+    } else if (!checking() && cx && !this.moveQueued && (this.ordering?.key !== key || this.orderingDue(Date.now()))) {
+      const moves = [], moved = new Set();
       for (let i = 0; i < out.length; i++) {
         const from = order.indexOf(out[i].w.id);
         if (from === i) continue;
-        run("space.move", { id: out[i].w.id, index: i + 1 });
+        moves.push({ id: out[i].w.id, index: i + 1 });
         moved.add(out[i].w.machine ?? null);
         order.splice(i, 0, order.splice(from, 1)[0]);
       }
-      this.ordering.machines = [...moved];
+      this.ordering = { key, at: Date.now(), machines: [...moved] };
+      this.moveQueued = true;
+      cx.timer.after(0, () => {
+        this.moveQueued = false;
+        for (const m of moves) run("space.move", m);
+      });
     }
     return out.filter(r => this.shown.has(r.w.id));
   }
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, cx) {
-    const rows = this.ordered();
+    const rows = this.ordered(cx);
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
@@ -757,18 +824,16 @@ export default class Spaces extends View {
   render(cx) {
     const t = theme();
     const collapsed = narrow();
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
-    const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-    for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
-      changed = true;
+    if (!checking() && !this.colorQueued) {
+      const current = shared("space.colors") ?? {};
+      const ids = new Set(sp.map(p => p.id));
+      const stale = Object.keys(current).some(id => !ids.has(id)) || sp.some(p => p.name !== "~" && !current[p.id]);
+      if (stale) {
+        this.colorQueued = true;
+        cx.timer.after(0, () => { this.colorQueued = false; this.ensureColors(spaces()); });
+      }
     }
-    if (changed) setShared("space.colors", kept);
     const list = this.grouped(t, collapsed, cx);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;

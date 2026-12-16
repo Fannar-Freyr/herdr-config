@@ -6,19 +6,30 @@ const JQL = {
   all: "sprint in openSprints() ORDER BY status ASC, priority ASC, updated DESC",
 };
 
+const SITE_RETRY_MS = 300000;
 let cachedSite = null;
+let siteFailedAt = 0;
+let sitePending = null;
 
 export async function fetchSite(on) {
   if (cachedSite) return cachedSite;
-  try {
-    const r = await exec("acli", ["jira", "auth", "status"], { on, timeout: 15000 });
-    const m = /Site:\s*([^\s]+)/i.exec(r.stdout || "");
-    if (m) {
-      cachedSite = m[1].startsWith("http") ? m[1].replace(/\/+$/, "") : `https://${m[1].replace(/\/+$/, "")}`;
-      return cachedSite;
-    }
-  } catch {}
-  return null;
+  if (siteFailedAt && Date.now() - siteFailedAt < SITE_RETRY_MS) return null;
+  if (sitePending) return sitePending;
+  sitePending = (async () => {
+    try {
+      const r = await exec("acli", ["jira", "auth", "status"], { on, timeout: 15000 });
+      const m = /Site:\s*([^\s]+)/i.exec(r.stdout || "");
+      if (m) {
+        cachedSite = m[1].startsWith("http") ? m[1].replace(/\/+$/, "") : `https://${m[1].replace(/\/+$/, "")}`;
+        siteFailedAt = 0;
+        return cachedSite;
+      }
+    } catch {}
+    siteFailedAt = Date.now();
+    return null;
+  })();
+  try { return await sitePending; }
+  finally { sitePending = null; }
 }
 
 export async function fetchSprint(scope = "mine", on) {

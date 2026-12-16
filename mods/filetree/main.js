@@ -8,7 +8,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextView } from "gpui-base";
 import { distroWatch, inDistro } from "./distro-watch.js";
 import ICONS from "./icons.js"; // copied from the file-icons mod (mods cannot import across folders)
-import { spaces, panes, agents, focused, exec, readTextFile, watchFolder, theme, settings, window, layout, home, appHome, props, run, notify, openOverlay, closeOverlay, shared, setShared } from "herdr";
+import { spaces, panes, agents, focused, exec, readTextFile, watchFolder, theme, settings, window, layout, home, appHome, props, run, notify, openOverlay, closeOverlay, shared, setShared, checking } from "herdr";
 
 const NAME = "filetree";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
@@ -319,12 +319,29 @@ function sendToAgent(cx, abs) {
   });
 }
 
+function layoutVisible() {
+  const walk = (node, shown) => {
+    if (!node || typeof node !== "object") return null;
+    const here = shown && !node.hidden;
+    if (node.content?.mod === NAME) return here;
+    let found = null;
+    for (const child of node.children ?? []) {
+      const r = walk(child, here && (node.type !== "stack" || node.active === child.id));
+      if (r) return true;
+      if (r === false) found = false;
+    }
+    return found;
+  };
+  return walk(layout(), true);
+}
+
 export default class FileTree extends View {
   init(_props, cx) {
     this.menu = props()?.menu ?? null;
     if (this.menu) return;
     this.bar = props()?.bar === true;
     if (this.bar) return;
+    this.closed = false;
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.config = { ...DEFAULTS };
@@ -347,6 +364,7 @@ export default class FileTree extends View {
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.reset(null, null);
+    if (checking()) return;
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(`${appHome()}/mods/${NAME}/config.json`);
@@ -358,6 +376,13 @@ export default class FileTree extends View {
     this.watchActivity(cx);
     cx.timer.every(TICK, (cx) => this.poll(cx));
     cx.timer.every(1000, (cx) => this.tick(cx));
+  }
+
+  shows() {
+    if (layoutVisible() === true) return true;
+    const tab = focused()?.tab;
+    if (tab && panes().some((p) => p.tab === tab && p.mod === NAME)) return true;
+    return false;
   }
 
   savePrefs() {
@@ -476,10 +501,9 @@ export default class FileTree extends View {
   }
 
   // Reads when something changed, else every 15 s (8 s on another machine). Nothing is read
-  // while Herdr isn't the active app; the first tick back reads at once. A read that took
-  // long isn't started again at once (`cost`), as an agent at work changes files all the time.
+  // while Herdr isn't active/visible or while this panel is hidden; the first tick back reads at once.
   poll(cx) {
-    if (window()?.active === false) { this.away = true; return; }
+    if (window()?.visible === false || window()?.active === false || !this.shows()) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
     const now = Date.now();
     if (now - (this.last ?? 0) < (this.cost ?? 0) * 4) return;
@@ -635,21 +659,37 @@ export default class FileTree extends View {
         const r = await exec("sh", ["-c", 'printf %s "$HOME"']).catch(() => null);
         if (r?.code === 0 && r.stdout.trim()) base = r.stdout.trim();
       }
+      if (this.closed) return;
       const dir = `${base}/.local/state/herdr-filetree`;
       try { await exec("mkdir", ["-p", dir]); } catch {}
+      if (this.closed) return;
       const file = `${dir}/activity.jsonl`;
-      // In WSL mode watchFolder never fires for changes inside the distro, so poll (a read is ~10 ms).
+      // In WSL mode watchFolder never fires for changes inside the distro; poll only while shown
+      // and parse only newly appended bytes instead of reparsing the entire file.
       if (settings()?.wsl) {
-        let last = null;
-        for (;;) {
-          await cx.sleep(300);
+        let offset = 0;
+        let missing = false;
+        while (!this.closed) {
+          const shown = window()?.visible !== false && this.shows();
+          await cx.sleep(!shown ? 1500 : missing ? 3000 : 600);
+          if (this.closed || window()?.visible === false || !this.shows()) continue;
           const text = await readTextFile(file).catch(() => null);
-          if (text && text !== last) { last = text; await this.readActivity(file, cx, text); }
+          if (text == null) { missing = true; offset = 0; continue; }
+          missing = false;
+          if (text.length === offset) continue;
+          if (text.length < offset) offset = 0;
+          const chunk = text.slice(offset);
+          offset = text.length;
+          if (chunk) await this.readActivity(file, cx, chunk);
         }
+        return;
       }
       try {
-        for (;;) {
-          await watchFolder(dir);
+        while (!this.closed) {
+          this.activityWatch = watchFolder(dir);
+          await this.activityWatch;
+          if (this.closed) return;
+          if (window()?.visible === false || !this.shows()) continue;
           await this.readActivity(file, cx);
         }
       } catch {}
@@ -667,10 +707,11 @@ export default class FileTree extends View {
     if (!fresh.length) return;
     this.seenAt = Math.max(...fresh.map((e) => e.at));
     const mode = this.config.activity, reads = mode === "reads and writes" || mode === "reads", writes = mode === "reads and writes" || mode === "writes";
+    let dirty = false;
     for (const e of fresh) {
-      if (e.kind === "read" && reads) this.flash(e.paths ?? [], "purple", cx, e.paths?.length > 1 ? SEARCH_REVEAL : READ_REVEAL);
-      else if (e.kind === "write" && writes) this.flash(e.paths ?? [], "orange", cx, READ_REVEAL);
-      else if (e.kind === "mention") this.reveal(e.paths ?? [], cx);
+      if (e.kind === "read" && reads) dirty = this.flash(e.paths ?? [], "purple", cx, e.paths?.length > 1 ? SEARCH_REVEAL : READ_REVEAL, false) || dirty;
+      else if (e.kind === "write" && writes) dirty = this.flash(e.paths ?? [], "orange", cx, READ_REVEAL, false) || dirty;
+      else if (e.kind === "mention") { this.reveal(e.paths ?? [], cx); dirty = true; }
       else if (e.kind === "bash-start") this.bashStarts.set(e.id, e.at);
       else if (e.kind === "bash-end" && writes) {
         const start = this.bashStarts.get(e.id) ?? e.at - 5000;
@@ -683,11 +724,11 @@ export default class FileTree extends View {
             const rel = relTo(this.root, p);
             if (rel && rel !== ".git" && !rel.startsWith(".git/") && !this.isIgnored(rel)) paths.add(p);
           }
-          this.flash([...paths].slice(0, 60), "orange", cx, READ_REVEAL);
+          if (paths.size) this.flash([...paths].slice(0, 60), "orange", cx, READ_REVEAL);
         });
-      } else if (e.kind === "git") this.gitEvent(e, cx);
+      } else if (e.kind === "git") dirty = this.gitEvent(e, cx) || dirty;
     }
-    cx.notify();
+    if (dirty) cx.notify();
   }
 
   // A folder inside the WSL distro: its watcher restarts after every change and can miss Bash's
@@ -715,17 +756,20 @@ export default class FileTree extends View {
   }
 
   gitEvent(e, cx) {
-    if (!this.related(e.cwd)) return;
+    if (!this.related(e.cwd)) return false;
     const a = e.actions?.[e.actions.length - 1];
-    if (!a) return;
+    if (!a) return false;
     if (e.state !== "running") {
       this.branchFlash = { tone: a.tone, at: Date.now() };
-      if (e.paths?.length) this.flash(e.paths, "green", cx, READ_REVEAL);
+      if (e.paths?.length) this.flash(e.paths, "green", cx, READ_REVEAL, false);
       this.stale = true;
+      return true;
     }
+    return false;
   }
 
-  flash(paths, tone, cx, limit) {
+  flash(paths, tone, cx, limit, shouldNotify = true) {
+    if (!paths.length) return false;
     const now = Date.now(), inside = [];
     for (const abs of paths) {
       const path = abs.replace(/\\/g, "/");
@@ -736,9 +780,13 @@ export default class FileTree extends View {
     }
     if (this.history.length > 120) this.history = this.history.slice(-80);
     try { localStorage.setItem("history", JSON.stringify(this.history)); } catch {}
-    if (!inside.length || !this.config.follow || this.hits || this.view !== "tree") { cx.notify(); return; }
+    if (!inside.length || !this.config.follow || this.hits || this.view !== "tree") {
+      if (shouldNotify && (inside.length || this.view === "recent")) cx.notify();
+      return inside.length > 0 || this.view === "recent";
+    }
     const shown = inside.slice(0, limit), last = shown[shown.length - 1];
     this.open(shown.flatMap((rel) => ancestors(rel)), cx, () => { this.scrollTo = last; });
+    return true;
   }
 
   reveal(paths, cx) {
@@ -765,6 +813,7 @@ export default class FileTree extends View {
 
   // Redraws only when a highlight changes state (bright → tinted → gone), not every second.
   tick(cx) {
+    if (window()?.visible === false || !this.shows()) return;
     const now = Date.now();
     let dirty = false;
     for (const [p, v] of this.flashes) {
@@ -799,7 +848,13 @@ export default class FileTree extends View {
   }
 
   // ── preview and opening ──────────────────────────────────────────────────────────────
-  close() { this.watching?.cancel?.(); }
+  close() {
+    this.closed = true;
+    this.watching?.cancel?.();
+    this.activityWatch?.cancel?.();
+    this.closePreview();
+    this.input?.release();
+  }
 
   closePreview() {
     this.code?.release();

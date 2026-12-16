@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Mod: Mission TUI (toggle)",
+      "command": "layout.toggle",
+      "args": { "id": "mission-tui" },
+      "group": "Mod",
+      "words": "crt telemetry scope eq radar tui"
+    }
+  ]
+}

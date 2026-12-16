@@ -4,7 +4,7 @@
 // {repo} from that checkout (placeholders only work with -F); the branch is the one the bar
 // shows, as a raw -f string. Every minute, every 20s while CI runs or Copilot
 // reviews, and at once when the folder or branch changes.
-import { exec, shared, setShared } from "herdr";
+import { exec, shared, setShared, window as app } from "herdr";
 
 const QUERY = `query($owner:String!,$repo:String!,$branch:String!){repository(owner:$owner,name:$repo){
 pullRequests(headRefName:$branch,first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state isDraft repository{nameWithOwner}
@@ -16,7 +16,61 @@ timelineItems(last:40,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_E
 ... on ReviewRequestRemovedEvent{requestedReviewer{... on Bot{login}}}
 ... on PullRequestReview{author{login}}}}}}}}`;
 
-const SLOW = 60000, FAST = 20000;
+const SLOW = 60000, FAST = 20000, NONE = 180000;
+
+const tokens = new Map();
+const remotes = new Map();
+
+async function authToken(on) {
+  const key = on ?? "";
+  if (tokens.has(key)) return tokens.get(key);
+  try {
+    const r = await exec("gh", ["auth", "token"], { on, timeout: 10000 });
+    const tok = r.code === 0 ? r.stdout.trim() : null;
+    if (tok) tokens.set(key, tok);
+    return tok;
+  } catch { return null; }
+}
+
+async function githubRepo(where) {
+  const key = `${where.on ?? ""}|${where.cwd}`;
+  if (remotes.has(key)) return remotes.get(key);
+  let info = null;
+  try {
+    const r = await exec("git", ["remote", "get-url", "origin"], { cwd: where.cwd, on: where.on, timeout: 5000 });
+    const m = r.code === 0 ? /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(r.stdout.trim()) : null;
+    if (m) info = { owner: m[1], repo: m[2] };
+  } catch {}
+  remotes.set(key, info);
+  if (remotes.size > 40) remotes.delete(remotes.keys().next().value);
+  return info;
+}
+
+async function queryBranchPr(where, branch) {
+  const [info, tok] = await Promise.all([githubRepo(where), authToken(where.on)]);
+  if (info && tok) {
+    try {
+      const res = await fetch("https://api.github.com/graphql", {
+        method: "POST",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query: QUERY, variables: { owner: info.owner, repo: info.repo, branch } }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        tokens.delete(where.on ?? "");
+      } else if (res.ok) {
+        const json = await res.json();
+        if (json?.data) return parse(json);
+      }
+    } catch { /* fall back to gh CLI */ }
+  }
+  const r = await exec("gh", ["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f", `branch=${branch}`, "-f", `query=${QUERY}`],
+    { cwd: where.cwd, on: where.on, timeout: 15000 });
+  return r.code === 0 ? parse(JSON.parse(r.stdout)) : null;
+}
 
 // Local patch: shared "ci.prs" ({"owner/repo#1": {s: "pass" | "fail" | "running", at}}) keeps this bar
 // and git-panel's PR list (prs.js) in step. Each one writes a PR's CI state after a read when it
@@ -76,17 +130,25 @@ export class PullRequest {
   // screen while a fresh read goes out. `busy`: the keys being read now.
   constructor() { this.data = null; this.key = null; this.at = 0; this.busy = new Set(); this.reads = new Map(); }
 
-  // `where` is { cwd, on }; `branch` the space's. Fetches when they change or it's time.
-  // From render, pass `rendering`: cx.notify() throws there, and that render reads the reset anyway.
-  tick(where, branch, cx, rendering = false) {
+  // Pure synchronous key sync for render() so space switches show cached PR data without spawning I/O.
+  syncKey(where, branch) {
     const key = where && branch ? JSON.stringify([where.cwd, where.on, branch]) : null;
     if (key !== this.key) {
       const kept = this.reads.get(key);
       this.key = key; this.data = kept?.data ?? null; this.at = 0;
-      if (!rendering) cx.notify();
+      return true;
     }
-    if (!key || this.busy.has(key)) return;
-    const every = this.data?.ci?.state === "running" || this.data?.reviewing ? FAST : SLOW;
+    return false;
+  }
+
+  // `where` is { cwd, on }; `branch` the space's. Fetches when they change or it's time.
+  // From render, pass `rendering`: cx.notify() throws there, and that render reads the reset anyway.
+  tick(where, branch, cx, rendering = false) {
+    if (this.syncKey(where, branch) && !rendering) cx.notify();
+    const key = this.key;
+    if (!key || this.busy.has(key) || app()?.visible === false) return;
+    const every = this.data?.ci?.state === "running" || this.data?.reviewing ? FAST
+      : this.data?.none ? NONE : SLOW;
     const other = this.data?.key && this.data.ci ? shared("ci.prs")?.[this.data.key] : null;
     const behind = other && other.at > this.at && other.s !== CI[this.data.ci.state] && Date.now() - this.at > AGAIN;
     if (!behind && Date.now() - this.at < every) return;
@@ -94,9 +156,7 @@ export class PullRequest {
     cx.spawn(async (cx) => {
       let data = null;
       try {
-        const r = await exec("gh", ["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f", `branch=${branch}`, "-f", `query=${QUERY}`],
-          { cwd: where.cwd, on: where.on, timeout: 15000 });
-        if (r.code === 0) data = parse(JSON.parse(r.stdout));
+        data = await queryBranchPr(where, branch);
       } catch { /* no gh, no remote, offline: show nothing */ }
       this.busy.delete(key);
       if (data?.ci && data.state === "OPEN") publishCi(data.key, CI[data.ci.state]);

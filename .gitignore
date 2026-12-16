@@ -15,7 +15,9 @@
 !/mods/
 !/themes/
 !/themes-library/
+!/tools/
 !/vendor/
+node_modules/
 
 # Herdr's own layouts: read-only, replaced on every start
 /layouts/.state/

@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "herdr-mission-tui",
+      "dependencies": {
+        "tui": "latest",
+      },
+    },
+  },
+  "packages": {
+    "tui": ["tui@0.5.2", "", { "peerDependencies": { "scriptc": ">=0.5.1 <0.6.0" }, "optionalPeers": ["scriptc"], "bin": { "tui": "bin/tui.js" } }, "sha512-/Mqiy/bgtAKP7KTbCQ9mm4Bkc0Ie+tkqiGf3rYvGacFM2YrZIAWINMQUeURaFuWLybhuaT6ZxCypf+Dq53rhRQ=="],
+  }
+}

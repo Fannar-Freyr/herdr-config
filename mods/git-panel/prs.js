@@ -93,12 +93,16 @@ export function due(on, now) {
 // (its pr.js) in step. A read writes a PR's checks when they differ from what is there; a newer
 // entry from the other that disagrees with this read makes it read again at once.
 const AGAIN = 10000, KEEP = 2 * 86400000;
-function publish(key, s) {
+function publishAll(entries) {
+  if (!entries.length) return;
   const all = shared("ci.prs") ?? {};
-  if (all[key]?.s === s) return;
+  const changed = entries.some(([key, s]) => all[key]?.s !== s);
+  if (!changed) return;
   const now = Date.now(), out = {};
   for (const [k, v] of Object.entries(all)) if (now - v.at < KEEP) out[k] = v;
-  out[key] = { s, at: now };
+  for (const [key, s] of entries) {
+    if (out[key]?.s !== s) out[key] = { s, at: now };
+  }
   setShared("ci.prs", out);
 }
 function behind(r) {
@@ -108,6 +112,45 @@ function behind(r) {
     const o = all[`${p.repo}#${p.number}`];
     return p.checks && o && o.at > r.at && o.s !== p.checks;
   });
+}
+
+// Cached GitHub token per machine so GraphQL polls can use direct fetch() without spawning `gh`.
+const tokens = new Map();
+async function authToken(on) {
+  const key = on ?? "";
+  if (tokens.has(key)) return tokens.get(key);
+  try {
+    const res = await exec("gh", ["auth", "token"], { on, timeout: 10000 });
+    const tok = res.code === 0 ? res.stdout.trim() : null;
+    if (tok) tokens.set(key, tok);
+    return tok;
+  } catch { return null; }
+}
+
+async function graphql(on) {
+  const tok = await authToken(on);
+  if (tok) {
+    try {
+      const res = await globalThis.fetch("https://api.github.com/graphql", {
+        method: "POST",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query: QUERY, variables: { mine: MINE, review: REVIEW } }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        tokens.delete(on ?? "");
+      } else if (res.ok) {
+        const json = await res.json();
+        if (json?.data) return json.data;
+      }
+    } catch { /* fall back to gh CLI */ }
+  }
+  const res = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`, "-f", `mine=${MINE}`, "-f", `review=${REVIEW}`], { on, timeout: 30000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim().split("\n")[0] || "gh failed");
+  return JSON.parse(res.stdout || "null")?.data;
 }
 
 // Marks a read as begun, or says one already is (null). `fetch` does it: started inside a
@@ -122,14 +165,14 @@ export function start(on) {
 
 export async function fetch(on, r) {
   try {
-    const res = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`, "-f", `mine=${MINE}`, "-f", `review=${REVIEW}`], { on, timeout: 30000 });
-    if (res.code !== 0) throw new Error(res.stderr.trim().split("\n")[0] || "gh failed");
-    const d = JSON.parse(res.stdout || "null")?.data;
+    const d = await graphql(on);
     if (!d) throw new Error("GitHub sent no data");
     const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map(shape);
     r.data = { mine: list(d.mine), review: list(d.review) };
     r.running = [...r.data.mine, ...r.data.review].some((p) => p.checks === "running" || p.reviewing);
-    for (const p of [...r.data.mine, ...r.data.review]) if (p.checks) publish(`${p.repo}#${p.number}`, p.checks);
+    const ciEntries = [];
+    for (const p of [...r.data.mine, ...r.data.review]) if (p.checks) ciEntries.push([`${p.repo}#${p.number}`, p.checks]);
+    publishAll(ciEntries);
     r.error = null;
   } catch (e) { r.error = String(e?.message ?? e); }
   r.loading = false; r.at = Date.now();

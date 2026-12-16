@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, checking, nextCommand } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, checking, nextCommand } from "herdr";
 import { POLL_MS, createRadioState, pollRadio } from "./radio.js";
 
 function find(node, id) {
@@ -38,6 +38,7 @@ export default class Tabs extends View {
     this.showRadio = localStorage.getItem("radio_visible") !== "false";
     this.radio = createRadioState();
     if (!checking()) {
+      setShared("radio.owner", { active: this.showRadio });
       cx.timer.every(POLL_MS, (cx) => { if (this.showRadio) pollRadio(this.radio, cx); });
       if (this.showRadio) pollRadio(this.radio, cx);
       cx.spawn(async (cx) => {
@@ -46,12 +47,17 @@ export default class Tabs extends View {
           if (cmd === "toggle_radio") {
             this.showRadio = !this.showRadio;
             try { localStorage.setItem("radio_visible", String(this.showRadio)); } catch {}
+            setShared("radio.owner", { active: this.showRadio });
             if (this.showRadio) pollRadio(this.radio, cx);
             cx.notify();
           }
         }
       });
     }
+  }
+
+  close() {
+    if (!checking()) setShared("radio.owner", { active: false });
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -164,9 +170,9 @@ export default class Tabs extends View {
     const radioStrip = h_flex().flex_1().min_w(0).pl(10).pr(6).gap(6).items_center()
       .child(div().size(5).flex_none().rounded_full().bg(radioActive ? rc : t.dim)
         .loop("opacity", { from: 0.3, to: 1, period: radioActive ? 1000 : 2600 }))
-      .child(div().flex_none().font_family(mono).text_size(9.5).font_semibold().text_color(sc)
+      .child(div().flex_none().font_family(mono).text_size(10).font_semibold().text_color(sc)
         .child(`[${itemRadio.callsign}]`))
-      .child(div().flex_none().font_family(mono).text_size(9.5).font_semibold().text_color(rc)
+      .child(div().flex_none().font_family(mono).text_size(10).font_semibold().text_color(rc)
         .child(`${itemRadio.role}:`))
       .child(div().min_w(0).truncate().font_family(mono).text_size(10)
         .text_color(radioActive ? t.muted : t.dim)

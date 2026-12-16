@@ -32,7 +32,7 @@
                 "mod": "my-spaces"
               },
               "size": {
-                "weight": 1.0837911367416382
+                "weight": 1.435820460319519
               },
               "min": 90
             },
@@ -43,29 +43,55 @@
                 "mod": "my-agents"
               },
               "size": {
-                "weight": 0.9162085652351379
-              },
-              "min": 90
-            },
-            {
-              "id": "ai-usage",
-              "type": "block",
-              "content": {
-                "mod": "ai-usage",
-                "props": {
-                  "sidebar": true
-                }
-              },
-              "size": {
-                "weight": 0.7
+                "weight": 0.6789694428443909
               },
               "min": 90
             }
           ]
+        },
+        {
+          "id": "ai-usage",
+          "type": "block",
+          "content": {
+            "mod": "ai-usage",
+            "props": {
+              "sidebar": true
+            }
+          },
+          "size": {
+            "px": 124
+          }
+        },
+        {
+          "id": "mission-tui",
+          "type": "column",
+          "children": [
+            {
+              "id": "mission-tui-hdr",
+              "type": "block",
+              "content": {
+                "mod": "mission-tui"
+              },
+              "size": {
+                "px": 0
+              }
+            },
+            {
+              "id": "mission-tui-term",
+              "type": "block",
+              "content": {
+                "terminal": "t169"
+              }
+            }
+          ],
+          "size": {
+            "px": 176
+          },
+          "resizable": false
         }
       ],
       "size": {
-        "px": 262
+        "px": 296
       },
       "min": 44,
       "max": 480,
@@ -190,6 +216,10 @@
     }
   ],
   "background": "canvas",
+  "theme": {
+    "light": "x-madrid",
+    "dark": "jump-start"
+  },
   "terminal_padding": [
     14,
     12
@@ -205,9 +235,5 @@
   ],
   "link_handlers": [
     "editor-links"
-  ],
-  "theme": {
-    "light": "x-madrid",
-    "dark": "challenger-deep"
-  }
+  ]
 }

@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared } from "herdr";
+import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared, checking } from "herdr";
 import { AgentDirs } from "./agent-dirs.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
@@ -28,11 +28,13 @@ export default class WorkspaceStatus extends View {
     // The PR the chips show (kept while they slide out) and one-shot effects on its parts.
     this.chip = null; this.chipSeq = 0;
     this.fx = {}; this.fxSeq = 0;
-    cx.timer.every(6000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), this.branch(), cx); } });
+    this.syncQueued = false;
     // Lives here because the status bar is always on screen.
     this.alerts = new AgentAlerts();
     // Space layout profiles: asked for by the palette, the sidebar and my-worktree.
     this.layouts = new SpaceLayouts();
+    if (checking()) return;
+    cx.timer.every(6000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), this.branch(), cx); } });
     this.layouts.start(cx);
     cx.timer.every(1000, (cx) => { this.alerts.tick(cx); this.layouts.take(cx); });
     cx.spawn(async (cx) => {
@@ -41,6 +43,17 @@ export default class WorkspaceStatus extends View {
         if (c === "prompt") openPrompt(cx);
         else this.layouts.command(c, cx);
       }
+    });
+  }
+
+  scheduleSync(cx) {
+    if (this.syncQueued || checking()) return;
+    this.syncQueued = true;
+    cx.timer.after(0, (cx) => {
+      this.syncQueued = false;
+      const at = this.where(cx);
+      if ((at ? JSON.stringify(at) : null) !== this.key) this.refresh(cx);
+      this.pr.tick(at, this.branch(), cx);
     });
   }
 
@@ -240,11 +253,13 @@ export default class WorkspaceStatus extends View {
   render(cx) {
     const t = theme();
     const space = spaces().find(s => s.active);
-    const at = this.where(cx);
-    if ((at ? JSON.stringify(at) : null) !== this.key) this.refresh(cx);
-    this.pr.tick(at, this.branch(), cx, true);
+    const at = this.where();
     const branch = this.branch();
-    this.motion(cx);
+    const prChanged = this.pr.syncKey(at, branch);
+    if (!checking() && ((at ? JSON.stringify(at) : null) !== this.key || prChanged || this.pr.at === 0)) {
+      this.scheduleSync(cx);
+    }
+    if (!checking()) this.motion(cx);
     const g = this.current();
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().relative().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)

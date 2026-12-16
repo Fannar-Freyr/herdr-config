@@ -5,7 +5,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, EditorState, Editor } from "gpui-base";
 import { continued } from "./lists.js";
-import { props, theme, settings, run, exec, focused, panes, notify, nextCommand } from "herdr";
+import { props, theme, settings, run, exec, focused, panes, notify, nextCommand, checking } from "herdr";
 
 const local = (t) => t.split("/").pop();
 const machineOf = (t) => (t.includes("/") ? t.split("/")[0] : null);
@@ -53,6 +53,7 @@ export default class PromptEditor extends View {
     });
     const end = this.text.length; // a draft goes on where it stopped
     this.state.set_selected_range({ start: end, end });
+    if (checking()) return;
     this.focusSoon(cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -62,6 +63,10 @@ export default class PromptEditor extends View {
         else if (c === "cancel") this.leave();
       }
     });
+  }
+
+  close() {
+    this.state?.release();
   }
 
   // After the pane itself has taken the keyboard.

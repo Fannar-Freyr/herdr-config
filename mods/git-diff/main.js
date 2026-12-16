@@ -63,6 +63,82 @@ const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhites
 // the hunk goes in a file of the app's, which git reads.
 const APPLY_FILE = 'f=$1; shift; git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" - < "$f"';
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
+// LOCAL: batched git reads (--raw --numstat combines both scans into 1) + multi-file patch prefetch.
+const BATCH_SEP = "\n\x1e__GD_SEP_7f3a__\x1e\n";
+const WORK_READ = [
+  'G="git --no-optional-locks --literal-pathspecs -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c core.quotePath=false"',
+  'D="$G diff --no-ext-diff --no-textconv --no-color --no-renames"',
+  'P="$D --full-index --src-prefix=a/ --dst-prefix=b/ --line-prefix= --submodule=short -U3"',
+  'sep() { printf "\\n\\036__GD_SEP_7f3a__\\036\\n"; }',
+  '$D --raw --numstat -z --cached || exit 11', 'sep',
+  '$D --raw --numstat -z || exit 13', 'sep',
+  '$G ls-files --others --exclude-standard -z', 'sep',
+  '$G symbolic-ref -q HEAD', 'sep',
+  '$G rev-parse -q --verify HEAD',
+  'if [ -n "$1" ]; then sep; if [ "$2" = "staged" ]; then $P --cached -- "$1"; else $P -- "$1"; fi; fi',
+].join("\n");
+const FILES_READ = [
+  'G="git --no-optional-locks --literal-pathspecs -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c core.quotePath=false"',
+  'D="$G diff --no-ext-diff --no-textconv --no-color --no-renames"',
+  'P="$D --full-index --src-prefix=a/ --dst-prefix=b/ --line-prefix= --submodule=short -U3"',
+  'sep() { printf "\\n\\036__GD_SEP_7f3a__\\036\\n"; }',
+  '$D --raw --numstat -z "$1" "$2" || exit 11',
+  'if [ -n "$3" ]; then sep; $P "$1" "$2" -- "$3"; fi',
+].join("\n");
+const WORK_PREFETCH = [
+  'G="git --no-optional-locks --literal-pathspecs -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c core.quotePath=false"',
+  'P="$G diff --no-ext-diff --no-textconv --no-color --no-renames --full-index --src-prefix=a/ --dst-prefix=b/ --line-prefix= --submodule=short -U3"',
+  'sep() { printf "\\n\\036__GD_SEP_7f3a__\\036\\n"; }',
+  'if [ "$1" = "1" ]; then $P --cached; fi', 'sep',
+  'if [ "$2" = "1" ]; then $P; fi',
+].join("\n");
+const PREFETCH_MAX_FILES = 80, PREFETCH_MAX_LINES = 12000, PREFETCH_MAX_BYTES = 2 * 1024 * 1024, DOC_CACHE_MAX = 40;
+function splitMultiPatch(text) {
+  const out = new Map();
+  if (!text) return out;
+  const parts = ("\n" + text).split("\ndiff --git a/");
+  for (let i = 1; i < parts.length; i++) {
+    const part = "diff --git a/" + parts[i];
+    const nl = part.indexOf("\n");
+    const head = nl >= 0 ? part.slice(13, nl) : part.slice(13);
+    const mid = (head.length - 3) / 2;
+    if (Number.isInteger(mid) && mid > 0 && head.slice(mid, mid + 3) === " b/" && head.slice(0, mid) === head.slice(mid + 3)) {
+      out.set(head.slice(0, mid), part.endsWith("\n") ? part : `${part}\n`);
+    }
+  }
+  return out;
+}
+function buildGroup(id, label, namesOut, statsOut) {
+  const counts = diff.parseNumstat(statsOut);
+  return {
+    id, label,
+    files: diff.parseNameStatus(namesOut)
+      .filter((f) => counts[f.path] || f.mark === "U")
+      .map((f) => ({ ...f, mark: f.mark === "U" ? "!" : f.mark, ...(counts[f.path] ?? {}) })),
+  };
+}
+function buildGroupFromCombined(id, label, out) {
+  const parts = out.split("\0");
+  const names = [], counts = {};
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.startsWith(":")) {
+      const mark = p.slice(p.lastIndexOf(" ") + 1)[0];
+      const path = parts[++i];
+      if (path) names.push({ path, mark });
+    } else {
+      const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(p);
+      if (m) counts[m[3]] = { add: m[1] === "-" ? 0 : Number(m[1]), del: m[2] === "-" ? 0 : Number(m[2]), binary: m[1] === "-" || m[2] === "-" };
+    }
+  }
+  return {
+    id, label,
+    files: names
+      .filter((f) => counts[f.path] || f.mark === "U")
+      .map((f) => ({ ...f, mark: f.mark === "U" ? "!" : f.mark, ...(counts[f.path] ?? {}) })),
+  };
+}
 const INDEX_CHANGED = "git-panel.index-changed";
 const staging = new Set();
 // A request older than this was left by a window that closed before taking it.
@@ -139,6 +215,8 @@ export default class GitDiff extends View {
     this.stepScroll = VirtualListScrollHandle.new();
     this.hist = null; this.stepId = null; this.before = null;
     this.seen = 0; this.req = null; this.groups = []; this.cur = null; this.doc = null; this.whole = false;
+    // LOCAL: in-memory parsed doc & raw patch caches for instant file switching.
+    this.docCache = new Map(); this.patchCache = new Map(); this.prefetchGen = 0;
     this.mode = ["split", "unified"].includes(localStorage.getItem("mode")) ? localStorage.getItem("mode") : "auto";
     this.wrap = localStorage.getItem("wrap") !== "false";
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
@@ -204,10 +282,35 @@ export default class GitDiff extends View {
     this.reviewKey = o.source.kind === "branch" ? review.storeKey(this.req) : null;
     this.want = { path: o.path ?? null, group: o.group ?? null };
     this.remember("last", JSON.stringify({ ...this.req, path: o.path ?? null, group: o.group ?? null }));
-    if (!same) { this.groups = []; this.cur = null; this.doc = null; this.whole = false; this.loaded = false; this.hist = null; this.stepId = null; }
+    if (!same) { this.groups = []; this.cur = null; this.doc = null; this.whole = false; this.loaded = false; this.hist = null; this.stepId = null; this.docCache.clear(); this.patchCache.clear(); }
     // The commit to show: the one asked for, else the one shown, else the newest.
     this.wantStep = past ? o.pick ?? o.source.at ?? this.stepId : null;
     if (past) this.keepStep(this.wantStep);
+    // LOCAL: when git-panel seeds groups+head, render the list on frame 0 and open only the clicked file immediately.
+    if (o.seed?.groups?.length && !past) {
+      this.groups = o.seed.groups;
+      this.workHead = o.seed.head ?? null;
+      this.from = o.seed.from ?? null;
+      this.loaded = true;
+      const all = this.all(), want = this.want;
+      const found = (w) => (w?.path ? all.find((f) => f.path === w.path && (!w.group || f.group === w.group)) ?? all.find((f) => f.path === w.path) : null);
+      const next = found(want) ?? all[0] ?? null;
+      if (next) {
+        this.want = null;
+        this.cur = { group: next.group, path: next.path };
+        this.listedAt = Date.now();
+        const req = this.req;
+        cx.spawn(async (cx) => {
+          await this.open(cx, true);
+          if (this.req !== req) return;
+          cx.notify();
+          const s = req.source;
+          this.prefetchPatches(cx, req, this.from, s.kind === "commit" || s.kind === "compare" ? review.sourceEnds(s)[1] : null);
+        });
+        this.watch(cx);
+        return;
+      }
+    }
     this.lists(cx);
     this.watch(cx);
   }
@@ -268,29 +371,108 @@ export default class GitDiff extends View {
     });
   }
 
+  // LOCAL: cache key helpers and background multi-file patch prefetch.
+  docCacheKey(req, cur, whole, stepId = null) {
+    return `${req.on ?? ""}|${req.root}|${sourceKey(req.source)}|${stepId ?? ""}|${cur.group}|${cur.path}|${whole ? 1 : 0}`;
+  }
+
+  patchCacheKey(req, group, path) {
+    return `${req.on ?? ""}|${req.root}|${sourceKey(req.source)}|${group}|${path}`;
+  }
+
+  putDoc(key, doc) {
+    if (this.docCache.has(key)) this.docCache.delete(key);
+    this.docCache.set(key, doc);
+    while (this.docCache.size > DOC_CACHE_MAX) {
+      const oldest = this.docCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.docCache.delete(oldest);
+    }
+  }
+
+  prefetchPatches(cx, req, from, tip) {
+    const s = req.source;
+    if (s.kind !== "work" && s.kind !== "commit" && s.kind !== "compare" && s.kind !== "branch") return;
+    let tracked = 0, lines = 0, hasStaged = false, hasUnstaged = false;
+    for (const g of this.groups) {
+      for (const f of g.files) {
+        if (f.mark === "U" || f.mark === "!" || g.id === "untracked") continue;
+        tracked++;
+        lines += (f.add ?? 0) + (f.del ?? 0);
+        if (g.id === "staged") hasStaged = true;
+        else if (g.id === "unstaged") hasUnstaged = true;
+      }
+    }
+    if (tracked <= 1 || tracked > PREFETCH_MAX_FILES || lines > PREFETCH_MAX_LINES) return;
+    const gen = ++this.prefetchGen;
+    cx.spawn(async () => {
+      try {
+        if (s.kind === "work") {
+          const r = await sh(["-c", WORK_PREFETCH, "gd-prefetch", hasStaged ? "1" : "0", hasUnstaged ? "1" : "0"], { cwd: req.root, on: req.on });
+          if (this.req !== req || this.prefetchGen !== gen || r.code !== 0 || r.stdout.length > PREFETCH_MAX_BYTES) return;
+          const [stagedOut, unstagedOut] = r.stdout.split(BATCH_SEP);
+          for (const [path, patch] of splitMultiPatch(stagedOut)) this.patchCache.set(this.patchCacheKey(req, "staged", path), patch);
+          for (const [path, patch] of splitMultiPatch(unstagedOut)) this.patchCache.set(this.patchCacheKey(req, "unstaged", path), patch);
+        } else if (from && tip) {
+          const r = await this.gitOf(req, ["-c", "core.quotePath=false", ...PATCH, `-U${CONTEXT}`, from, tip, "--"]);
+          if (this.req !== req || this.prefetchGen !== gen || r.code !== 0 || r.stdout.length > PREFETCH_MAX_BYTES) return;
+          for (const [path, patch] of splitMultiPatch(r.stdout)) this.patchCache.set(this.patchCacheKey(req, "files", path), patch);
+        }
+      } catch { /* single-file open() will fetch on demand */ }
+    });
+  }
+
   async read(cx, req, s) {
     if (s.kind === "history") return this.readHistory(cx, req, s);
-    const files = async (label, id, args) => {
+    const wantPath = this.want?.path ?? this.cur?.path ?? null;
+    const wantGroup = this.want?.group ?? this.cur?.group ?? null;
+    const files = async (label, id, args, prefetchPath = null) => {
+      if (args.length === 2) {
+        const batched = await sh(["-c", FILES_READ, "gd-files", args[0], args[1], prefetchPath ?? ""], { cwd: req.root, on: req.on });
+        if (batched.code === 0) {
+          const parts = batched.stdout.split(BATCH_SEP);
+          if (parts.length >= 1) {
+            if (prefetchPath && parts[1]) this.patchCache.set(this.patchCacheKey(req, id, prefetchPath), parts[1]);
+            return buildGroupFromCombined(id, label, parts[0]);
+          }
+        } else if (batched.code === 11) {
+          throw new Error(batched.stderr.trim() || "git diff failed");
+        }
+      }
       const [names, stats] = await Promise.all([this.gitOf(req, [...DIFF, "--name-status", "-z", ...args]), this.gitOf(req, [...DIFF, "--numstat", "-z", ...args])]);
       if (names.code !== 0) throw new Error(names.stderr.trim() || "git diff failed");
-      const counts = diff.parseNumstat(stats.stdout);
-      // Only what `--numstat` lists too: without refreshing the index (which a read must not
-      // do), `--name-status` also names files that were only touched.
-      return { id, label, files: diff.parseNameStatus(names.stdout).filter((f) => counts[f.path] || f.mark === "U").map((f) => ({ ...f, mark: f.mark === "U" ? "!" : f.mark, ...(counts[f.path] ?? {}) })) };
+      return buildGroup(id, label, names.stdout, stats.stdout);
     };
-    let groups, from = null, range = null, head = null;
+    let groups, from = null, range = null, head = null, prefetched = null;
     if (s.kind === "work") {
-      const [staged, unstaged, fresh, branch, tip] = await Promise.all([
-        files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
-        this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
-        this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
-        this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
-      ]);
-      head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
-        refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
-      for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
-      if (!staged.files.length) unstaged.label = "Changes";
-      groups = [staged, unstaged];
+      // LOCAL: 1 batched sh call using --raw --numstat (1 working-tree scan instead of 2) + clicked file diff.
+      const askPath = wantPath && wantGroup !== "untracked" ? wantPath : "";
+      const askGroup = wantGroup === "staged" ? "staged" : "unstaged";
+      const batched = await sh(["-c", WORK_READ, "gd-work", askPath, askGroup], { cwd: req.root, on: req.on });
+      const parts = batched.code === 0 ? batched.stdout.split(BATCH_SEP) : null;
+      if (parts && parts.length >= 5) {
+        const staged = buildGroupFromCombined("staged", "Staged", parts[0]);
+        const unstaged = buildGroupFromCombined("unstaged", "Not staged", parts[1]);
+        const branchStr = parts[3].trim(), tipStr = parts[4].trim();
+        head = { branch: branchStr ? branchStr.replace(/^refs\/heads\//, "") : null, refs: [["HEAD", tipStr || null]] };
+        for (const path of parts[2].split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
+        if (!staged.files.length) unstaged.label = "Changes";
+        groups = [staged, unstaged];
+        if (askPath && parts[5]) prefetched = { group: askGroup, path: askPath, patch: parts[5] };
+      } else {
+        if (batched.code === 11 || batched.code === 13) throw new Error(batched.stderr.trim() || "git diff failed");
+        const [staged, unstaged, fresh, branch, tip] = await Promise.all([
+          files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
+          this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
+          this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
+          this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
+        ]);
+        head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
+          refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
+        for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
+        if (!staged.files.length) unstaged.label = "Changes";
+        groups = [staged, unstaged];
+      }
     } else if (s.kind === "branch") {
       const git = (args) => this.gitOf(req, args);
       range = await review.range(git, s, shared(review.storeKey(req))?.checkpoint ?? null, this.scope);
@@ -309,7 +491,7 @@ export default class GitDiff extends View {
       [from, tip] = review.sourceEnds(s);
       // A first commit is compared with nothing: git's empty tree.
       if (!from) from = (await this.gitOf(req, ["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
-      groups = [await files("Files", "files", [from, tip])];
+      groups = [await files("Files", "files", [from, tip], wantPath)];
       if (s.kind === "stash") {
         // The files git didn't have yet are in a commit of their own, when there were any.
         const extra = await this.gitOf(req, ["rev-parse", "-q", "--verify", `${s.sha}^3`]);
@@ -320,6 +502,11 @@ export default class GitDiff extends View {
       }
     }
     if (this.req !== req) return;
+    if (s.kind === "work") {
+      this.docCache.clear();
+      this.patchCache.clear();
+      if (prefetched) this.patchCache.set(this.patchCacheKey(req, prefetched.group, prefetched.path), prefetched.patch);
+    }
     this.from = from; this.range = range; this.workHead = head;
     groups = groups.filter((g) => g.files.length);
     this.groups = groups; this.error = null; this.loaded = true;
@@ -335,6 +522,7 @@ export default class GitDiff extends View {
     // A commit's file never changes; an uncommitted one is read again every time, since the
     // same line can be edited twice and the list would look the same.
     if (other || !this.doc || s.kind === "work") await this.open(cx, other);
+    this.prefetchPatches(cx, req, from, range?.tip ?? (s.kind === "commit" || s.kind === "compare" ? review.sourceEnds(s)[1] : null));
   }
 
   // ---- one file's history
@@ -527,11 +715,17 @@ export default class GitDiff extends View {
         const range = s.kind === "work" ? (cur.group === "staged" ? ["--cached"] : [])
           : s.kind === "history" ? (step?.sha ? [step.parent ?? await this.emptyTree(req), step.sha] : ["HEAD"])
           : [from, this.range?.tip ?? review.sourceEnds(s)[1]];
-        let r = step?.from ? await this.gitOf(req, renamedArgs(range, context, step.from, f.path)) : null;
-        // Not paired as a rename after all: the file as that commit added it.
-        if (!r || r.code !== 0 || !history.paired(r.stdout)) r = await this.gitOf(req, patchArgs(range, context, f.path));
-        if (r.code !== 0) throw new Error(r.stderr.trim() || "git diff failed");
-        raw = r.stdout;
+        // LOCAL: reuse batched or prefetched raw patch when available (0 WSL execs).
+        const cachedPatch = !whole && s.kind !== "history" && !step?.from ? this.patchCache.get(this.patchCacheKey(req, cur.group, f.path)) : undefined;
+        if (cachedPatch !== undefined) {
+          raw = cachedPatch;
+        } else {
+          let r = step?.from ? await this.gitOf(req, renamedArgs(range, context, step.from, f.path)) : null;
+          // Not paired as a rename after all: the file as that commit added it.
+          if (!r || r.code !== 0 || !history.paired(r.stdout)) r = await this.gitOf(req, patchArgs(range, context, f.path));
+          if (r.code !== 0) throw new Error(r.stderr.trim() || "git diff failed");
+          raw = r.stdout;
+        }
         parsed = diff.parse(raw, s.kind === "branch", editable);
         if (parsed.conflict) parsed = { note: "This file is in conflict: open it in the editor to resolve it" };
       }
@@ -562,6 +756,7 @@ export default class GitDiff extends View {
     this.styleRows(doc);
     if (s.kind === "branch") doc.anchors = review.anchors({ hunks });
     this.doc = doc;
+    this.putDoc(this.docCacheKey(req, cur, whole, s.kind === "history" ? this.stepId : null), doc);
     if (fresh) {
       this.scrollGoal = this.wrap ? { doc, index: 0 } : null;
       this.scroll.scroll_to_item(0, "top");
@@ -673,8 +868,21 @@ export default class GitDiff extends View {
 
   select(f, cx) {
     if (!f || (this.cur && this.cur.path === f.path && this.cur.group === f.group)) return;
-    this.cur = { group: f.group, path: f.path }; this.whole = false; this.doc = null; this.actionError = null;
+    const nextCur = { group: f.group, path: f.path };
+    this.cur = nextCur; this.whole = false; this.actionError = null;
     this.remember("last", JSON.stringify({ ...this.req, path: f.path, group: f.group }));
+    // LOCAL: instant synchronous switch on docCache hit; otherwise notify immediately for highlight + loading state.
+    const cached = this.docCache.get(this.docCacheKey(this.req, nextCur, false, this.req.source.kind === "history" ? this.stepId : null));
+    if (cached) {
+      this.opening = (this.opening ?? 0) + 1;
+      this.doc = cached;
+      this.scrollGoal = this.wrap ? { doc: cached, index: 0 } : null;
+      this.scroll.scroll_to_item(0, "top");
+      cx.notify();
+      return;
+    }
+    this.doc = null;
+    cx.notify();
     cx.spawn(async (cx) => { await this.open(cx, true); cx.notify(); });
   }
 

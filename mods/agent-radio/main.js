@@ -1,8 +1,18 @@
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, hc, settings, theme, checking, window as app } from "herdr";
+import { agents, hc, settings, theme, checking, shared, layout, window as app } from "herdr";
 
 const POLL_MS = 3000;
+
+function hasSharedRadio() {
+  if (shared("radio.owner")?.active !== true) return false;
+  const walk = (n) => {
+    if (!n || typeof n !== "object" || n.hidden) return false;
+    if (n.content?.mod === "my-tabs") return true;
+    return (n.children ?? []).some(walk);
+  };
+  return walk(layout());
+}
 
 const alpha = (hex, a) =>
   `${String(hex).slice(0, 7)}${Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, "0")}`;
@@ -263,7 +273,7 @@ export default class AgentRadio extends View {
   }
 
   poll(cx) {
-    if (this.polling || app()?.visible === false) return;
+    if (this.polling || app()?.visible === false || hasSharedRadio()) return;
     this.polling = true;
     cx.spawn(async (cx) => {
       try {
@@ -346,7 +356,7 @@ export default class AgentRadio extends View {
   render() {
     const t = theme();
     const mono = settings().font_family ?? "JetBrains Mono";
-    const item = this.current;
+    const item = (hasSharedRadio() && shared("radio.feed")?.current) || this.current;
     const active = item.severity !== "idle";
 
     const spaceColors = [t.ansi14 ?? t.ansi6 ?? t.accent, t.ansi13 ?? t.ansi5 ?? t.accent, t.ansi11 ?? t.ansi3 ?? t.accent];
@@ -363,9 +373,9 @@ export default class AgentRadio extends View {
       .child(h_flex().max_w_full().min_w(0).gap(6).items_center()
         .child(div().size(5).flex_none().rounded_full().bg(active ? rc : t.dim)
           .loop("opacity", { from: 0.3, to: 1, period: active ? 1000 : 2600 }))
-        .child(div().flex_none().font_family(mono).text_size(9.5).font_semibold().text_color(sc)
+        .child(div().flex_none().font_family(mono).text_size(10).font_semibold().text_color(sc)
           .child(`[${item.callsign}]`))
-        .child(div().flex_none().font_family(mono).text_size(9.5).font_semibold().text_color(rc)
+        .child(div().flex_none().font_family(mono).text_size(10).font_semibold().text_color(rc)
           .child(`${item.role}:`))
         .child(div().min_w(0).truncate().font_family(mono).text_size(10)
           .text_color(active ? t.muted : t.dim)

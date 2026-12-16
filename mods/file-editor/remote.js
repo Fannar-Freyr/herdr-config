@@ -23,16 +23,15 @@ case "$1" in
 look)
   if [ -e "$2" ] || [ -L "$2" ]; then cksum < "$2" && cat "$2"; else echo absent; fi ;;
 part|done)
+  if [ "$1" = done ]; then trap 'rm -f "$3"' EXIT; fi
   if [ "$6" = 1 ]; then : > "$3" || exit 1; fi
   printf %s "$4" >> "$3" || { rm -f "$3"; exit 1; }
   [ "$1" = part ] && exit 0
   if [ "$5" = absent ]; then
-    if [ -e "$2" ] || [ -L "$2" ]; then rm -f "$3"; exit 17; fi
-  elif [ ! -f "$2" ] || [ "$(cksum < "$2")" != "$5" ]; then rm -f "$3"; exit 17
+    if [ -e "$2" ] || [ -L "$2" ]; then exit 17; fi
+  elif [ ! -f "$2" ] || [ "$(cksum < "$2")" != "$5" ]; then exit 17
   fi
-  cat "$3" > "$2"; code=$?
-  rm -f "$3"
-  exit $code ;;
+  cat "$3" > "$2" ;;
 drop)
   rm -f "$3" ;;
 esac`;
@@ -72,15 +71,18 @@ export async function write(path, on, text, expected) {
   const slash = path.lastIndexOf("/");
   const beside = `${path.slice(0, slash + 1)}.${path.slice(slash + 1)}.herdr-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const parts = pieces(text);
-  for (let i = 0; i < parts.length; i++) {
-    const last = i === parts.length - 1;
-    let r;
-    try { r = await run(on, last ? "done" : "part", path, beside, parts[i], sum, i === 0 ? "1" : "0"); }
-    catch (e) { run(on, "drop", path, beside).catch(() => {}); throw e; }
-    if (r.code === 17) throw new Stale();
-    if (r.code !== 0) {
-      if (!last) run(on, "drop", path, beside).catch(() => {});
-      throw new Error(r.stderr.trim() || "The file can't be written");
+  let created = false;
+  let cleaned = false;
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      const last = i === parts.length - 1;
+      created = true;
+      const r = await run(on, last ? "done" : "part", path, beside, parts[i], sum, i === 0 ? "1" : "0");
+      if (last && (r.code === 0 || r.code === 17)) cleaned = true;
+      if (r.code === 17) throw new Stale();
+      if (r.code !== 0) throw new Error(r.stderr.trim() || "The file can't be written");
     }
+  } finally {
+    if (created && !cleaned) await run(on, "drop", path, beside).catch(() => {});
   }
 }
