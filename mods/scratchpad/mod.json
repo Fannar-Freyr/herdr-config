@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Mod: Scratchpad",
+      "group": "Mod",
+      "command": "layout.toggle",
+      "args": { "id": "scratchpad" },
+      "words": "scratchpad notes editor memo"
+    }
+  ]
+}

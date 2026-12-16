@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared, checking } from "herdr";
+import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared, setShared, checking } from "herdr";
 import { AgentDirs } from "./agent-dirs.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
@@ -41,6 +41,10 @@ export default class WorkspaceStatus extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "prompt") openPrompt(cx);
+        else if (c === "notes") {
+          setShared("scratchpad.focus", Date.now());
+          run("layout.show", { id: "scratchpad" });
+        }
         else this.layouts.command(c, cx);
       }
     });

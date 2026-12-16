@@ -32,7 +32,7 @@
                 "mod": "my-spaces"
               },
               "size": {
-                "weight": 1.435820460319519
+                "weight": 1.0699422359466553
               },
               "min": 90
             },
@@ -43,7 +43,7 @@
                 "mod": "my-agents"
               },
               "size": {
-                "weight": 0.6789694428443909
+                "weight": 1.0448477268218994
               },
               "min": 90
             }
@@ -80,12 +80,12 @@
               "id": "mission-tui-term",
               "type": "block",
               "content": {
-                "terminal": "t169"
+                "terminal": "t16k"
               }
             }
           ],
           "size": {
-            "px": 176
+            "px": 296
           },
           "resizable": false
         }
@@ -147,16 +147,17 @@
               }
             },
             {
-              "id": "jira",
+              "id": "scratchpad",
               "type": "block",
               "content": {
-                "mod": "jira-sprint"
+                "mod": "scratchpad"
               },
               "size": {
-                "px": 320
+                "px": 240
               },
-              "min": 240,
-              "max": 520,
+              "min": 160,
+              "max": 480,
+              "hidden": true,
               "background": "background",
               "border": {
                 "width": 1,
@@ -165,37 +166,105 @@
               "radius": 8
             },
             {
-              "id": "panel",
+              "id": "workspace-tools",
               "type": "column",
               "children": [
                 {
-                  "id": "panel-body",
-                  "type": "stack",
-                  "children": [
-                    {
-                      "id": "files",
-                      "type": "block",
-                      "content": {
-                        "mod": "filetree"
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "git-panel"
-                      }
+                  "id": "git-compact",
+                  "type": "block",
+                  "content": {
+                    "mod": "git-panel",
+                    "props": {
+                      "compact": true
                     }
-                  ],
-                  "active": "files"
+                  },
+                  "size": {
+                    "weight": 0.9354351758956909
+                  },
+                  "min": 160,
+                  "background": "background",
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "radius": 8
+                },
+                {
+                  "id": "files-compact",
+                  "type": "block",
+                  "content": {
+                    "mod": "filetree",
+                    "props": {
+                      "compact": true
+                    }
+                  },
+                  "size": {
+                    "weight": 1.0645641088485718
+                  },
+                  "min": 160,
+                  "background": "background",
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "radius": 8
                 }
               ],
               "size": {
-                "px": 771
+                "px": 300
               },
-              "min": 280,
-              "max": 900,
-              "hidden": true
+              "min": 220,
+              "max": 520,
+              "gap": 8
+            },
+            {
+              "id": "jira",
+              "type": "column",
+              "children": [
+                {
+                  "id": "jira-sprint",
+                  "type": "block",
+                  "content": {
+                    "mod": "jira-sprint"
+                  },
+                  "size": {
+                    "weight": 1.5931305885314941
+                  },
+                  "min": 180,
+                  "background": "background",
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "radius": 8
+                },
+                {
+                  "id": "pr-review",
+                  "type": "block",
+                  "content": {
+                    "mod": "git-panel",
+                    "props": {
+                      "prsOnly": true
+                    }
+                  },
+                  "size": {
+                    "weight": 0.7568693161010742
+                  },
+                  "min": 140,
+                  "background": "background",
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "radius": 8
+                }
+              ],
+              "size": {
+                "px": 354
+              },
+              "min": 240,
+              "max": 520,
+              "gap": 8
             }
           ],
           "padding": 8,

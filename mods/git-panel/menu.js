@@ -156,7 +156,7 @@ function rows(m) {
   } else if (m.kind === "file") {
     const name = m.path.slice(m.path.lastIndexOf("/") + 1);
     out.push({ section: name });
-    if (m.work) {
+    if (m.work && !m.compact) {
       out.push(m.staged
         ? { label: "Unstage", icon: "minus", act: ask({ op: "unstage", paths: [m.path], expect: here }) }
         : { label: "Stage", icon: "plus", act: ask({ op: "stage", paths: [m.path], expect: here }) });
@@ -180,9 +180,11 @@ function rows(m) {
     if (m.work) out.push(discardAll(!discardFile));
   } else if (m.kind === "work") {
     out.push({ section: "Uncommitted changes" });
-    if (m.unstaged) out.push({ label: "Stage All", icon: "plus", act: ask({ op: "stage", expect: here }) });
-    if (m.staged) out.push({ label: "Unstage All", icon: "minus", act: ask({ op: "unstage", expect: here }) });
-    out.push({ label: "Stash All", icon: "stash", rule: true, act: ask({ op: "stash", expect: here }) });
+    if (!m.compact) {
+      if (m.unstaged) out.push({ label: "Stage All", icon: "plus", act: ask({ op: "stage", expect: here }) });
+      if (m.staged) out.push({ label: "Unstage All", icon: "minus", act: ask({ op: "unstage", expect: here }) });
+      out.push({ label: "Stash All", icon: "stash", rule: true, act: ask({ op: "stash", expect: here }) });
+    }
     if (m.staged || m.unstaged) out.push(discardAll(false));
   } else if (m.kind === "checkouts") {
     out.push({ section: `Open checkout of ${m.name}` });

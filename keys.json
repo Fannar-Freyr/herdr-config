@@ -42,22 +42,13 @@
     "ctrl-shift-q": "space.prev",
     "ctrl-shift-j": "my-agents.attention",
     "ctrl-shift-s": "my-agents.cycle",
-    "ctrl-shift-g": {
-      "command": "pane.split",
-      "args": {
-        "direction": "right",
-        "mod": "git-panel",
-        "props": {
-          "inTab": true
-        }
-      }
-    },
     "alt-down": "agent.next",
     "alt-up": "agent.prev",
     "ctrl-?": "app.help",
     "ctrl-shift-/": "app.help",
     "ctrl-shift-?": "app.help",
     "ctrl-shift-b": "layout.toggle:sidebar",
+    "ctrl-shift-g": "my-status.notes",
     "ctrl-shift-n": "space.new",
     "ctrl-shift-t": "tab.new",
     "ctrl-shift-k": "mod.open:picker",

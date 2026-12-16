@@ -32,6 +32,20 @@ export async function fetchSite(on) {
   finally { sitePending = null; }
 }
 
+export async function fetchActiveSprintName(boardUrl, on) {
+  const m = /\/boards\/(\d+)/.exec(boardUrl ?? "");
+  if (!m) return null;
+  try {
+    const r = await exec("acli", ["jira", "board", "list-sprints", "--id", m[1], "--state", "active", "--json"], { on, timeout: 15000 });
+    if (r.code !== 0) return null;
+    const data = JSON.parse(r.stdout || "{}");
+    const active = (data.sprints ?? []).find((s) => s.state === "active") ?? data.sprints?.[0];
+    return active?.name ? String(active.name).trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchSprint(scope = "mine", on) {
   const jql = JQL[scope] ?? JQL.mine;
   const r = await exec("acli", ["jira", "workitem", "search", "--jql", jql, "--json", "--limit", "50"], { on, timeout: 30000 });

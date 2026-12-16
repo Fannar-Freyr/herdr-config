@@ -54,6 +54,7 @@ const ACTS = 100;
 const WORK = "WORK";
 // Commits read at first, and more with each "Load more" (or the wheel at the end of the list).
 const FIRST = 25, PAGE = 100, MOST = 10000;
+const COMPACT_FIRST = 3, COMPACT_PAGE = 20;
 // Repositories whose last read is kept, to show at once when the panel comes back to one.
 const KEEP = 12;
 // Files listed for one commit, and uncommitted files drawn in one list.
@@ -175,6 +176,17 @@ export default class GitPanel extends View {
       this.other.init(cx);
       return;
     }
+    this.prsOnly = p?.prsOnly === true;
+    if (this.prsOnly) {
+      this.pending = {};
+      this.tasks = [];
+      this.prTab = localStorage.getItem("prTab") === "mine" ? "mine" : "review";
+      this.on = this.where()?.on ?? null;
+      if (checking()) return;
+      cx.timer.every(TICK, (cx) => this.tick(cx));
+      this.after(cx, (cx) => this.readPrs(cx));
+      return;
+    }
     // Props { root, on } pin the folder shown, whatever has the focus: for a test window. Read
     // here and kept: after an `await`, `props()` and `localStorage` may answer for another
     // copy, the one that drew last.
@@ -182,13 +194,14 @@ export default class GitPanel extends View {
     // Opened as a pane in a tab (keys.json passes props { inTab: true }): the layout can't say
     // whether it shows, so it does while the shown tab has a Git Panel pane.
     this.inTab = p?.inTab === true;
+    this.compact = p?.compact === true;
     this.pending = {};
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.tasks = [];
     this.cost = 0;
     this.paths = new Map();
-    this.view = (p?.view ?? localStorage.getItem("view")) === "refs" ? "refs" : "graph";
+    this.view = this.compact ? "graph" : (p?.view ?? localStorage.getItem("view")) === "refs" ? "refs" : "graph";
     try { this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}") ?? {}; } catch { this.folded = {}; }
     // Which repository is shown for a folder, when it is not the one the folder is in:
     // { folder's key: top folder }. And who writes commit messages.
@@ -312,7 +325,7 @@ export default class GitPanel extends View {
     this.merged = new Map();
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
-    this.limit = FIRST; this.more = false; this.paged = null; this.stamp = null; this.logged = null; this.logKey = null;
+    this.limit = this.compact ? COMPACT_FIRST : FIRST; this.more = false; this.paged = null; this.stamp = null; this.logged = null; this.logKey = null;
     this.sel = null; this.details = new Map(); this.empty = null; this.offer = null; this.wanted = null;
     this.job = null;
     this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
@@ -334,6 +347,14 @@ export default class GitPanel extends View {
 
   tick(cx) {
     const now = Date.now();
+    if (this.prsOnly) {
+      const on = this.where()?.on ?? null;
+      if (on !== this.on) { this.on = on; this.readPrs(cx); return; }
+      if (app()?.visible !== false && prs.due(this.on, now)) this.readPrs(cx);
+      const prAt = prs.get(this.on)?.at;
+      if (prAt !== this.prsSeen) { this.prsSeen = prAt; cx.notify(); }
+      return;
+    }
     if (this.busy && now - this.busyAt > BUSY_MOST) { this.busy = null; cx.notify(); }
     for (const [key, job] of this.writers) {
       if (now - job.at > BUSY_MOST * 1.5) { this.writers.delete(key); cx.notify(); }
@@ -342,15 +363,12 @@ export default class GitPanel extends View {
     // the panel stale, and the first tick with Herdr active again reads at once. A request or a
     // command still runs, and reads after it (`act()`, `refresh`): it doesn't wait for a tick.
     // `app` is Herdr's `window()`: the name `window` is the drawing one (`paint_path`).
-    // The PR list asks GitHub, not the folder: it goes on while Herdr is in the background
-    // (not while its window is hidden) and isn't held back by a slow git read below.
-    if (app()?.visible !== false && this.root && !this.folded.prs && this.shows() && prs.due(this.on, now)) this.readPrs(cx);
     if (app()?.active === false) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
     if (!this.shows()) return;
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
     // (`graph()`), and this is for the rest.
-    if (this.view === "graph" && this.nearEnd(true)) this.loadMore(cx);
+    if (!this.compact && this.view === "graph" && this.nearEnd(true)) this.loadMore(cx);
     // A read that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the reads would run back to back.
     if (now - this.last < this.cost * 4) return;
@@ -962,7 +980,7 @@ export default class GitPanel extends View {
   // nothing when the log was read whole.
   loadMore(cx) {
     if (!this.more || this.paged !== this.limit || this.limit >= MOST) return;
-    this.limit = Math.min(MOST, this.limit + PAGE);
+    this.limit = Math.min(MOST, this.limit + (this.compact ? COMPACT_PAGE : PAGE));
     this.stale = true;
     this.refresh(cx);
     cx.notify();
@@ -992,7 +1010,7 @@ export default class GitPanel extends View {
   settled() { return Date.now() - (this.shifted ?? 0) > 500; }
 
   menu(m) {
-    const all = { ...this.about(), tab: focused()?.tab, ...m };
+    const all = { ...this.about(), tab: focused()?.tab, compact: this.compact, ...m };
     if (m.kind === "work" || (m.kind === "file" && m.work)) {
       const { staged, unstaged } = this.status;
       all.untrackedOnly = !staged.length && unstaged.every((file) => file.mark === "U");
@@ -1192,7 +1210,7 @@ export default class GitPanel extends View {
     return v_flex().flex_1().min_h(0)
       // The wheel near the end reads the next page; the "Load more" row is there as well.
       .child(div().flex_1().min_h(0).relative()
-        .on_scroll_wheel((_e, cx) => { if (this.nearEnd()) this.loadMore(cx); })
+        .on_scroll_wheel((_e, cx) => { if (!this.compact && this.nearEnd()) this.loadMore(cx); })
         // A row's click says which row, not which keys were held: the press does, and it
         // comes here first (a row stops nothing). Kept for the click that follows it.
         .on_mouse_down("left", (e) => { this.adding = this.adds(e.modifiers); })
@@ -1255,6 +1273,20 @@ export default class GitPanel extends View {
     // Local patch: no folder-name row (unless there are several repositories to choose from);
     // fetch, pull and push sit beside the branch, the Graph/Refs tabs at the end.
     const bare = this.bare;
+    if (this.compact) {
+      return v_flex().flex_none().border_b(1).border_color(t.border)
+        .child(h_flex().id("git-branch-row").h(36).px(12).gap(6).items_center()
+          .child(svg(CHROME("git-branch")).size(12).flex_none().text_color(t.muted))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(branch || "No repository"))
+          .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h)))
+          .when(Boolean(this.root), (x) => x.child(this.button(t, "git-refresh", ICON("fetch"), "Refresh", (cx) => { this.stale = true; this.refresh(cx); }, { spin: Boolean(this.loading) }))))
+        .when(Boolean(this.state), (e) => e.child(div().px(12).py(5).text_size(11.5).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
+        .when(Boolean(this.note), (e) => e.child(h_flex().id("git-note").px(12).py(5).gap(8).items_start().text_size(11.5)
+          .text_color(this.note?.error ? t.ansi1 : t.muted)
+          .child(div().flex_1().min_w(0).child(this.note?.error ?? this.note?.text ?? ""))
+          .when(Boolean(this.note?.error), (x) => x.child(div().id("git-note-x").flex_none().cursor_pointer().text_color(t.dim).hover((s) => s.text_color(t.foreground))
+            .on_click((_e, cx) => { this.note = null; cx.notify(); }).child("✕")))));
+    }
     return v_flex().flex_none().when(!bare, (e) => e.border_b(1).border_color(t.border))
       .when(many, (e) => e.child(h_flex().id("git-head").h(bare ? 32 : 36).px(14).gap(6).items_center()
         .on_mouse_down("right", () => this.menu({ kind: "repo", name }))
@@ -1496,17 +1528,17 @@ export default class GitPanel extends View {
     const list = (group, files) => files.slice(0, FILES).map((f, i) => this.file(t, `git-w-${group}-${i}`, { ...f, ...(this.stats[group][f.path] ?? {}) }, {
       twice: () => this.floatDiff(f.path, group),
       menu: () => this.menu({ kind: "file", path: f.path, mark: f.mark, staged: group === "staged", work: true, both: st.staged.some((x) => x.path === f.path) && st.unstaged.some((x) => x.path === f.path) }),
-      act: f.mark === "!" ? null : group === "staged"
+      act: this.compact || f.mark === "!" ? null : group === "staged"
         ? { icon: CHROME("minus"), tip: "Unstage", run: (cx) => this.ask({ op: "unstage", paths: [f.path], expect: here }, cx) }
         : { icon: CHROME("plus"), tip: "Stage", run: (cx) => this.ask({ op: "stage", paths: [f.path], expect: here }, cx) },
     }));
     const more = (files) => (files.length > FILES ? [div().px(8).h(22).text_size(11).text_color(t.dim).child(`and ${files.length - FILES} more`)] : []);
     if (st.staged.length) {
-      rows.push(this.heading(t, `Staged · ${st.staged.length}`, [this.button(t, "git-unstage-all", CHROME("minus"), "Unstage all", (cx) => this.ask({ op: "unstage", expect: here }, cx))]));
+      rows.push(this.heading(t, `Staged · ${st.staged.length}`, this.compact ? [] : [this.button(t, "git-unstage-all", CHROME("minus"), "Unstage all", (cx) => this.ask({ op: "unstage", expect: here }, cx))]));
       rows.push(...list("staged", st.staged), ...more(st.staged));
     }
     if (st.unstaged.length) {
-      rows.push(this.heading(t, `${st.staged.length ? "Not staged" : "Changes"} · ${st.unstaged.length}`, [
+      rows.push(this.heading(t, `${st.staged.length ? "Not staged" : "Changes"} · ${st.unstaged.length}`, this.compact ? [] : [
         this.button(t, "git-stash-all", ICON("stash"), "Stash all", (cx) => this.ask({ op: "stash", expect: here }, cx)),
         this.button(t, "git-stage-all", CHROME("plus"), "Stage all", (cx) => this.ask({ op: "stage", expect: here }, cx)),
       ]));
@@ -1635,13 +1667,13 @@ export default class GitPanel extends View {
       });
   }
 
-  prSection(t) {
-    const open = !this.folded.prs, r = prs.get(this.on), data = r?.data, mine = this.prTab === "mine";
+  prSection(t, standalone = false) {
+    const open = standalone || !this.folded.prs, r = prs.get(this.on), data = r?.data, mine = this.prTab === "mine";
     const tab = (id, label) => {
       const n = data?.[id]?.length, on = this.prTab === id;
       return h_flex().id(`git-prs-${id}`).h(22).px(7).gap(5).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
         .when(on, (e) => e.bg(t.selected).text_color(t.foreground)).when(!on, (e) => e.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-        .on_click((_e, cx) => { this.prTab = id; this.remember("prTab", id); if (this.folded.prs) { this.fold("prs"); if (prs.due(this.on, Date.now())) this.readPrs(cx); } cx.notify(); })
+        .on_click((_e, cx) => { this.prTab = id; this.remember("prTab", id); if (!standalone && this.folded.prs) { this.fold("prs"); if (prs.due(this.on, Date.now())) this.readPrs(cx); } cx.notify(); })
         .child(div().child(label))
         .when(n !== undefined, (e) => e.child(div().text_size(10.5).text_color(on ? t.muted : t.dim).child(String(n))));
     };
@@ -1675,7 +1707,6 @@ export default class GitPanel extends View {
         .on_hover((on) => { if (!on && this.prHot?.url === p.url) this.prHot = null; })
         .on_click((_e, cx) => { this.closeCard(); if (/^https:\/\//.test(p.url)) cx.open_url(p.url); })
         .child(h_flex().gap(6).items_center().min_w(0)
-          .child(svg(ICON(p.draft ? "pr-draft" : "pr-open")).size(13).flex_none().text_color(p.draft ? t.dim : t.ansi2))
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(p.draft ? t.muted : t.foreground).child(parsed ? parsed.subject : p.title))
           .when(p.reviewing, (e) => e.child(div().id(`git-pr-copilot-${this.prTab}-${i}`).flex_none().tooltip("Copilot is reviewing")
             .child(svg(ICON("copilot")).size(13).text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 }))))
@@ -1683,7 +1714,7 @@ export default class GitPanel extends View {
             .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
             .child(svg(ICON("comment")).size(12)).child(String(p.unresolved))))
           .when(Boolean(p.checks), (e) => e.child(div().flex_none().w(7).h(7).rounded(4).bg(checkColor(t, p.checks)))))
-        .when(Boolean(parsed), (e) => e.child(h_flex().pl(19).gap(5).items_center().min_w(0)
+        .when(Boolean(parsed), (e) => e.child(h_flex().gap(5).items_center().min_w(0)
           .child(div().flex_shrink(1).min_w(0).truncate().px(5).h(17).flex().items_center().rounded(4)
             .bg(tint(badgeColor, 0.14)).text_size(10.5).font_medium().text_color(badgeColor)
             .child(`${parsed.type}(${parsed.scope})${parsed.bang}`))
@@ -1696,7 +1727,8 @@ export default class GitPanel extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); this.closeCard(); if (/^https:\/\//.test(jiraUrl)) cx.open_url(jiraUrl); }))
             .child(parsed.jira))))
-        .child(h_flex().pl(19).gap(4).items_center().min_w(0).text_size(10.5).text_color(t.dim)
+        .child(h_flex().gap(4).items_center().min_w(0).text_size(10.5).text_color(t.dim)
+          .child(svg(ICON(p.draft ? "pr-draft" : "pr-open")).size(12).flex_none().text_color(p.draft ? t.dim : t.ansi2))
           .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(repo))
           .child(div().flex_none().child(`#${p.number}`))
           .when(!mine, (e) => e.child(div().flex_none().child(`· ${p.author}`)))
@@ -1714,17 +1746,18 @@ export default class GitPanel extends View {
       : !list.length ? [say(mine ? "You have no open pull requests." : "Nothing is waiting for your review.")]
       : list.map(row);
     return v_flex().size_full().min_h(0)
-      .child(h_flex().id("git-prs-head").h(PR_HEAD).flex_none().px(6).gap(3).items_center()
-        .child(h_flex().id("git-prs-fold").size(20).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.dim)
+      .child(h_flex().id("git-prs-head").h(standalone ? 36 : PR_HEAD).flex_none().px(standalone ? 10 : 6).gap(3).items_center()
+        .when(!standalone, (e) => e.child(h_flex().id("git-prs-fold").size(20).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.dim)
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(open ? "Hide pull requests" : "Show pull requests")
           .on_click((_e, cx) => { this.fold("prs"); if (!this.folded.prs && prs.due(this.on, Date.now())) this.readPrs(cx); cx.notify(); })
-          .child(svg(CHROME(open ? "chevron-down" : "chevron-right")).size(11)))
+          .child(svg(CHROME(open ? "chevron-down" : "chevron-right")).size(11))))
         .child(tab("review", "Review")).child(tab("mine", "Mine"))
         .child(div().flex_1())
         .when(open, (e) => e.child(this.button(t, "git-prs-refresh", ICON("fetch"), r?.error && data ? `Last read failed: ${r.error}` : "Read pull requests again",
           (cx) => this.readPrs(cx), { spin: Boolean(r?.loading) }))))
+      .when(standalone, (e) => e.child(div().flex_none().h(1).bg(t.border)))
       .when(open, (e) => e.child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("git-prs").absolute().inset_0().overflow_y_scroll().px(6).pb(6).gap(5).children(rows))
+        .child(v_flex().id("git-prs").absolute().inset_0().overflow_y_scroll().px(standalone ? 8 : 6).py(standalone ? 8 : 0).pb(6).gap(5).children(rows))
         .child(Scrollbar.vertical("git-prs").absolute().inset_0())));
   }
 
@@ -1750,8 +1783,11 @@ export default class GitPanel extends View {
   // The lower half's height, from `split`: before it was ever dragged, 42% of the panel
   // between 170 and 460 px, as it always was.
   lower(tall) {
-    const want = this.split === null ? Math.max(170, Math.min(460, tall * SPLIT)) : tall * this.split;
-    return Math.round(Math.max(SPLIT_LEAST, Math.min(tall - SPLIT_LEAST - 80, want)));
+    const topMin = this.compact ? 142 : SPLIT_LEAST + 80;
+    const want = this.split === null
+      ? (this.compact ? tall - topMin : Math.max(170, Math.min(460, tall * SPLIT)))
+      : tall * this.split;
+    return Math.round(Math.max(SPLIT_LEAST, Math.min(tall - topMin, want)));
   }
 
   // The line between the graph and the lower half: dragged, it moves; a double-click puts it
@@ -1782,8 +1818,8 @@ export default class GitPanel extends View {
       return;
     }
     // Kept inside lower()'s limits, so dragging back past one moves the line at once.
-    const rest = tall - this.prsHeight(tall);
-    const to = Math.max(SPLIT_LEAST, Math.min(rest - SPLIT_LEAST - 80, d.from + moved));
+    const rest = tall, topMin = this.compact ? 142 : SPLIT_LEAST + 80;
+    const to = Math.max(SPLIT_LEAST, Math.min(rest - topMin, d.from + moved));
     this.split = to / rest;
     cx.notify();
   }
@@ -1798,6 +1834,13 @@ export default class GitPanel extends View {
 
   render(cx) {
     if (this.other) return this.other.render(cx);
+    if (this.prsOnly) {
+      for (const [name, value] of Object.entries(this.pending)) localStorage.setItem(name, value);
+      this.pending = {};
+      const t = theme();
+      return v_flex().id("git-prs-panel").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5)
+        .child(this.prSection(t, true));
+    }
     for (const [name, value] of Object.entries(this.pending)) localStorage.setItem(name, value);
     this.pending = {};
     if (this.inTab) this.drawnIn = focused()?.tab ?? this.drawnIn;
@@ -1816,7 +1859,7 @@ export default class GitPanel extends View {
     const t = theme();
     // The size comes in the window's pixels: at a zoom, more of them than the panel's own.
     const zoom = Number(settings()?.zoom) || 1, tall = (this.size?.height ?? 700) / zoom;
-    const prHeight = this.prsHeight(tall), lower = this.lower(tall - prHeight);
+    const lower = this.lower(tall);
     // Bare in the sheet, as Herdr's own Changes: a 32 px header with no line. A window
     // (`props().overlay`, a pinned folder) is never in the sheet; `props().bare` says so outright.
     const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && !this.pin && inSheet());
@@ -1842,10 +1885,7 @@ export default class GitPanel extends View {
       .when(this.view !== "refs" || this.sel?.kind === "stash", (e) => e
         .child(div().flex_none().relative().h(lower).border_t(1).border_color(this.dragging && !this.dragging.prs ? t.accent : t.border)
           .child(this.detail(t))
-          .child(this.splitter(t, lower))))
-      .child(div().flex_none().relative().h(prHeight).border_t(1).border_color(this.dragging?.prs ? t.accent : t.border)
-        .child(this.prSection(t))
-        .when(!this.folded.prs, (e) => e.child(this.prSplitter(t, prHeight, lower))));
+          .child(this.splitter(t, lower))));
     const tasks = this.tasks;
     this.tasks = [];
     for (const body of tasks) this.after(cx, body);

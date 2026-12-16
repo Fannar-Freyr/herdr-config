@@ -342,15 +342,16 @@ export default class FileTree extends View {
     this.bar = props()?.bar === true;
     if (this.bar) return;
     this.closed = false;
+    this.compact = props()?.compact === true;
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.config = { ...DEFAULTS };
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch {}
     this.showHidden = prefs.showHidden ?? true;
-    this.showSize = prefs.showSize ?? null;
+    this.showSize = this.compact ? false : (prefs.showSize ?? null);
     this.follow = true; this.pinned = null;
-    this.view = VIEWS.some(([v]) => v === prefs.view) ? prefs.view : "tree";
+    this.view = this.compact ? "tree" : (VIEWS.some(([v]) => v === prefs.view) ? prefs.view : "tree");
     try { this.history = JSON.parse(localStorage.getItem("history") ?? "[]"); } catch { this.history = []; }
     this.agoAt = 0;
     this.saved = new Map(); this.flashes = new Map(); this.bashStarts = new Map(); this.recent = [];
@@ -370,7 +371,7 @@ export default class FileTree extends View {
         const text = await readTextFile(`${appHome()}/mods/${NAME}/config.json`);
         if (text) this.config = { ...DEFAULTS, ...JSON.parse(text) };
       } catch (e) { notify({ title: "filetree: config.json is invalid", body: String(e), level: "warning", timeout: 4000 }); }
-      this.showSize ??= this.config.column === "size";
+      this.showSize ??= this.compact ? false : this.config.column === "size";
       cx.notify();
     });
     this.watchActivity(cx);
@@ -407,11 +408,11 @@ export default class FileTree extends View {
   }
 
   reset(root, on) {
-    if (this.ctx?.root) this.saved.set(this.ctx.key, { folders: this.folders, cursor: this.cursor });
+    if (this.ctx?.root) this.saved.set(this.ctx.key, { folders: this.folders, cursor: this.cursor, entries: this.entries, git: this.git });
     const key = JSON.stringify([root, on]), s = this.saved.get(key);
     this.ctx = { key, root, on }; this.root = root; this.on = on;
-    this.entries = new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
-    this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.index = null; this.hits = null;
+    this.entries = s?.entries ? new Map(s.entries) : new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
+    this.cursor = s?.cursor ?? ""; this.git = s?.git ?? emptyGit(); this.index = null; this.hits = null;
     this.sizes = new Map(); this.sizing = new Set(); this.error = null; this.limited = false;
     this.watching?.cancel?.(); this.watching = null;
     this.loading = false; this.again = false; this.watched = null; this.stale = false; this.scrollTo = this.cursor || null;
@@ -436,15 +437,15 @@ export default class FileTree extends View {
     const began = Date.now();
     cx.spawn(async (cx) => {
       try {
-        for (const path of ["", ...this.folders]) {
-          if (!this.current(ctx)) return;
+        await Promise.all(["", ...this.folders].map(async (path) => {
           try { await this.loadFolder(path, ctx); }
-          catch (e) { if (!path) throw e; this.folders.delete(path); this.entries.delete(path); }
-        }
-        await this.readGit(ctx);
+          catch (e) { if (!path) throw e; if (this.current(ctx)) { this.folders.delete(path); this.entries.delete(path); } }
+        }));
         if (!this.current(ctx)) return;
         this.error = null;
         this.watch(cx);
+        cx.notify();
+        await this.readGit(ctx);
       } catch (e) { if (this.current(ctx)) this.error = String(e?.message ?? e); }
       finally {
         if (this.current(ctx)) {
@@ -463,6 +464,15 @@ export default class FileTree extends View {
     if (more) this.limited = true;
   }
 
+  async checkIgnored(ctx, git, paths) {
+    if (!paths.length || git.ignored.size >= 5000) return;
+    for (let i = 0; i < paths.length && git.ignored.size < 5000; i += 300) {
+      if (!this.current(ctx)) return;
+      const r = await exec("git", [...READ, "check-ignore", "-z", "--", ...paths.slice(i, i + 300)], { cwd: ctx.root, on: ctx.on }).catch(() => null);
+      if (r?.code === 0) for (const rel of r.stdout.split("\0")) if (rel && git.ignored.size < 5000) git.ignored.add(rel);
+    }
+  }
+
   async readGit(ctx) {
     const g = (args) => exec("git", [...READ, ...args], { cwd: ctx.root, on: ctx.on });
     const git = emptyGit();
@@ -470,13 +480,15 @@ export default class FileTree extends View {
     if (top?.code === 0) {
       const [dir, prefix = ""] = top.stdout.split("\n");
       git.top = dir.trim(); git.prefix = prefix.trim();
-      const status = await g(["status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=normal", "--ignored=traditional", "--", "."]);
+      const loaded = [];
+      for (const [folder, list] of this.entries) for (const e of list) loaded.push(folder ? `${folder}/${e.name}` : e.name);
+      const [status, numstat] = await Promise.all([
+        g(["status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=normal", "--", "."]),
+        g(["diff", "HEAD", "--numstat", "-z", "--no-renames", "--", "."]).catch(() => null),
+        this.checkIgnored(ctx, git, loaded),
+      ]);
       if (status.code === 0) parseStatus(status.stdout, git);
-      const head = await g(["rev-parse", "--verify", "-q", "HEAD"]);
-      if (head.code === 0) {
-        const numstat = await g(["diff", "HEAD", "--numstat", "-z", "--no-renames", "--", "."]);
-        if (numstat.code === 0) parseNumstat(numstat.stdout, git);
-      }
+      if (numstat?.code === 0) parseNumstat(numstat.stdout, git);
     }
     if (this.current(ctx)) this.git = git;
   }
@@ -537,16 +549,24 @@ export default class FileTree extends View {
     const ctx = this.ctx, todo = [];
     for (const p of paths) for (const d of [...ancestors(p).reverse(), p]) if (d && !this.folders.has(d)) { this.folders.add(d); todo.push(d); }
     cx.spawn(async (cx) => {
-      for (const d of todo) {
-        if (!this.current(ctx)) return;
-        if (this.entries.has(d) || this.pending.has(d)) continue;
+      const added = [];
+      await Promise.all(todo.map(async (d) => {
+        if (!this.current(ctx) || this.entries.has(d) || this.pending.has(d)) return;
         this.pending.add(d);
-        try { await this.loadFolder(d, ctx); }
-        catch { this.folders.delete(d); }
+        try {
+          await this.loadFolder(d, ctx);
+          for (const e of this.entries.get(d) ?? []) added.push(`${d}/${e.name}`);
+        }
+        catch { if (this.current(ctx)) this.folders.delete(d); }
         finally { this.pending.delete(d); }
-      }
-      if (this.current(ctx)) then?.();
+      }));
+      if (!this.current(ctx)) return;
+      then?.();
       cx.notify();
+      if (added.length && this.git.top) {
+        await this.checkIgnored(ctx, this.git, added);
+        if (this.current(ctx)) cx.notify();
+      }
     });
   }
 
@@ -1143,11 +1163,16 @@ export default class FileTree extends View {
     const btn = (id, label, tip, on, fn) => this.button(id, label, tip, on, fn, t, R);
     // Local patch: the folder name is not shown; VS Code and Tree/Recent go on the branch line
     // (`summary`). The header is only the file preview's.
+    const vscodeBtn = this.root ? [btn("ft-code", svg(ICON("vscode")).size(12), "Open in VS Code", false, (cx) => {
+      const cli = String(this.config.vscode ?? "code").trim() || "code";
+      const target = this.git.top || this.root, on = this.on;
+      cx.spawn(async () => {
+        try { await openInCode(target, on, cli); }
+        catch (e) { notify({ title: "Could not open VS Code", body: String(e?.message ?? e), level: "error" }); }
+      });
+    })] : [];
     const controls = [
-      ...(this.root ? [btn("ft-code", svg(ICON("vscode")).size(12), "Open in VS Code", false, () => {
-        const cli = String(this.config.vscode ?? "code").trim() || "code";
-        openInCode(this.git.top || this.root, this.on, cli).catch((e) => notify({ title: "Could not open VS Code", body: String(e?.message ?? e), level: "error" }));
-      })] : []),
+      ...vscodeBtn,
       h_flex().flex_none().gap(2).items_center().children(VIEWS.map(([id, label, icon], i) => {
         const on = this.view === id;
         return h_flex().id(`ft-tab-${id}`).h(22).px(7).gap(5).flex_none().items_center().rounded(R).cursor_pointer().text_size(11.5)
@@ -1166,7 +1191,11 @@ export default class FileTree extends View {
       .child(btn("ft-send", "@", "Send to agent", false, (cx) => sendToAgent(cx, join(this.root, this.file))));
 
     // Tools sit beside the filter box and change with the view.
-    const tools = this.view === "tree" ? [
+    const tools = this.compact ? [
+      ...vscodeBtn,
+      btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
+      btn("ft-collapse", "⊟", "Collapse all", false, (cx) => this.collapseAll(cx)),
+    ] : this.view === "tree" ? [
       btn("ft-up", "↑", "Up a folder", false, () => { if (!this.root) return; this.follow = false; this.pinned = this.root.replace(/[\\/][^\\/]+[\\/]?$/, "") || "/"; this.pinnedOn = this.on; }),
       btn("ft-home", "⌂", this.follow ? "Following the focused pane" : "Back to the focused pane's folder", this.follow, () => { this.follow = true; this.pinned = null; }),
       btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
@@ -1192,7 +1221,7 @@ export default class FileTree extends View {
       : this.view === "recent" ? (rows.length ? null : q ? "No matches" : "Files the agent reads and writes here show up in this list")
       : this.searching && !rows.length ? "Searching…" : this.hits ? (rows.length ? null : "No matches") : this.loading && !rows.length ? "Loading files…" : !rows.length ? "Empty folder" : null);
     return root
-      .child(this.summary(t, controls))
+      .when(!this.compact, (el) => el.child(this.summary(t, controls)))
       .child(h_flex().flex_none().mx(6).mt(6).mb(4).gap(2).items_center()
         .child(h_flex().flex_1().min_w(0).h(26).px(8).gap(6).items_center().rounded(R).bg(t.canvas ?? t.background).border_1().border_color(this.typing ? t.accent : t.input ?? t.border).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())

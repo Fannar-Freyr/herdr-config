@@ -3,12 +3,9 @@
 // not of one of their teams). Read with `gh api graphql` on the panel's machine; one read is
 // shared by every copy of the panel.
 
-import { exec, shared, setShared } from "herdr";
+import { exec, shared, setShared, appHome, readTextFile } from "herdr";
 
-const QUERY = [
-  "query($mine: String!, $review: String!) {",
-  "mine: search(type: ISSUE, query: $mine, first: 50) { nodes { ...P } }",
-  "review: search(type: ISSUE, query: $review, first: 50) { nodes { ...P } } }",
+const FRAGMENT = [
   "fragment P on PullRequest { number title titleHTML bodyHTML url isDraft updatedAt reviewDecision",
   "repository { nameWithOwner } author { login }",
   "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
@@ -22,6 +19,27 @@ const QUERY = [
 ].join(" ");
 const MINE = "is:pr is:open author:@me archived:false sort:updated-desc";
 const REVIEW = "is:pr is:open user-review-requested:@me archived:false -author:app/dependabot sort:updated-desc";
+const TEAM_REVIEW = (team) => `is:pr is:open team-review-requested:${team} -author:@me archived:false -author:app/dependabot sort:updated-desc`;
+
+async function reviewTeams() {
+  try {
+    const raw = await readTextFile(`${appHome()}/mods/git-panel/local.json`);
+    const teams = JSON.parse(raw || "{}")?.reviewTeams;
+    return Array.isArray(teams) ? teams.filter((s) => typeof s === "string" && s.includes("/")) : [];
+  } catch { return []; }
+}
+
+function buildQuery(teams) {
+  const vars = ["$mine: String!", "$review: String!", ...teams.map((_, i) => `$team${i}: String!`)];
+  const fields = [
+    "mine: search(type: ISSUE, query: $mine, first: 50) { nodes { ...P } }",
+    "review: search(type: ISSUE, query: $review, first: 50) { nodes { ...P } }",
+    ...teams.map((_, i) => `team${i}: search(type: ISSUE, query: $team${i}, first: 50) { nodes { ...P } }`),
+  ];
+  const variables = { mine: MINE, review: REVIEW };
+  teams.forEach((team, i) => { variables[`team${i}`] = TEAM_REVIEW(team); });
+  return { query: `query(${vars.join(", ")}) { ${fields.join(" ")} } ${FRAGMENT}`, variables };
+}
 // Skipped and neutral checks count as passed in GitHub's rollup.
 const CHECKS = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail", PENDING: "running", EXPECTED: "running" };
 
@@ -86,7 +104,9 @@ export function get(on) { return reads.get(on ?? "") ?? null; }
 export function due(on, now) {
   const r = get(on);
   if (!r) return true;
-  return !busy(r) && (now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r)));
+  if (busy(r)) return false;
+  if (r.at == null) return true;
+  return now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r));
 }
 
 // Local patch: shared "ci.prs" ({"owner/repo#1": {s, at}}) keeps this list and my-status's PR
@@ -128,6 +148,8 @@ async function authToken(on) {
 }
 
 async function graphql(on) {
+  const teams = await reviewTeams();
+  const { query, variables } = buildQuery(teams);
   const tok = await authToken(on);
   if (tok) {
     try {
@@ -138,7 +160,7 @@ async function graphql(on) {
           Authorization: `Bearer ${tok}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ query: QUERY, variables: { mine: MINE, review: REVIEW } }),
+        body: JSON.stringify({ query, variables }),
       });
       if (res.status === 401 || res.status === 403) {
         tokens.delete(on ?? "");
@@ -148,7 +170,9 @@ async function graphql(on) {
       }
     } catch { /* fall back to gh CLI */ }
   }
-  const res = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`, "-f", `mine=${MINE}`, "-f", `review=${REVIEW}`], { on, timeout: 30000 });
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [k, v] of Object.entries(variables)) args.push("-f", `${k}=${v}`);
+  const res = await exec("gh", args, { on, timeout: 30000 });
   if (res.code !== 0) throw new Error(res.stderr.trim().split("\n")[0] || "gh failed");
   return JSON.parse(res.stdout || "null")?.data;
 }
@@ -168,7 +192,19 @@ export async function fetch(on, r) {
     const d = await graphql(on);
     if (!d) throw new Error("GitHub sent no data");
     const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map(shape);
-    r.data = { mine: list(d.mine), review: list(d.review) };
+    const seen = new Set();
+    const review = [];
+    for (const [k, v] of Object.entries(d)) {
+      if (k !== "review" && !k.startsWith("team")) continue;
+      for (const p of list(v)) {
+        const id = `${p.repo}#${p.number}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        review.push(p);
+      }
+    }
+    review.sort((a, b) => b.updated - a.updated);
+    r.data = { mine: list(d.mine), review };
     r.running = [...r.data.mine, ...r.data.review].some((p) => p.checks === "running" || p.reviewing);
     const ciEntries = [];
     for (const p of [...r.data.mine, ...r.data.review]) if (p.checks) ciEntries.push([`${p.repo}#${p.number}`, p.checks]);
