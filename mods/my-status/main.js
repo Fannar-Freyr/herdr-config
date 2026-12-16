@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared, setShared, checking } from "herdr";
+import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared, setShared, layout, checking } from "herdr";
 import { AgentDirs } from "./agent-dirs.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
@@ -47,6 +47,29 @@ export default class WorkspaceStatus extends View {
         }
         else this.layouts.command(c, cx);
       }
+    });
+  }
+
+  syncTabs(cx) {
+    if (this.tabsQueued || checking()) return;
+    const find = (node, id) => {
+      if (node?.id === id) return node;
+      for (const c of node?.children ?? []) { const f = find(c, id); if (f) return f; }
+      return null;
+    };
+    const tabsNode = find(layout(), "tabs");
+    if (!tabsNode) return;
+    const space = spaces().find(s => s.active);
+    const wantHidden = (space?.tabs.filter(t => !t.settled).length ?? 0) <= 1;
+    if (Boolean(tabsNode.hidden) === wantHidden) return;
+    this.tabsQueued = true;
+    cx.timer.after(0, () => {
+      this.tabsQueued = false;
+      const node = find(layout(), "tabs");
+      if (!node) return;
+      const cur = spaces().find(s => s.active);
+      const hide = (cur?.tabs.filter(t => !t.settled).length ?? 0) <= 1;
+      if (Boolean(node.hidden) !== hide) run(hide ? "layout.hide" : "layout.show", { id: "tabs" });
     });
   }
 
@@ -263,7 +286,7 @@ export default class WorkspaceStatus extends View {
     if (!checking() && ((at ? JSON.stringify(at) : null) !== this.key || prChanged || this.pr.at === 0)) {
       this.scheduleSync(cx);
     }
-    if (!checking()) this.motion(cx);
+    if (!checking()) { this.syncTabs(cx); this.motion(cx); }
     const g = this.current();
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().relative().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
