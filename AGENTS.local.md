@@ -1,15 +1,68 @@
 # Local setup notes
 
+## Work layout: `layouts/main-git.json`
+
+Check `herdr-app status` first. The tree below shows **block IDs** on the left
+and their contents on the right. A layout arranges the window; a [space
+profile](#space-layout-profiles) builds the panes inside a tab.
+
+```text
+root
+├── sidebar
+│   ├── brand                     my-chrome
+│   ├── sidebar-lists
+│   │   ├── spaces                my-spaces
+│   │   └── agents                my-agents
+│   ├── ai-usage                  ai-usage (sidebar: true)
+│   └── mission-tui
+│       ├── mission-tui-hdr       mission-tui (controller)
+│       └── mission-tui-term      core terminal
+└── work
+    ├── tabs                      my-tabs
+    ├── work-body
+    │   ├── terminal-and-tools
+    │   │   ├── main              active tab, my-pane headers
+    │   │   └── workspace-tools
+    │   │       ├── git-compact   git-panel (compact: true)
+    │   │       └── files-compact filetree (compact: true)
+    │   └── jira
+    │       ├── jira-sprint       jira-sprint
+    │       └── pr-review         git-panel (prsOnly: true)
+    └── status                    my-status
+```
+
+- Keep `sidebar` for rail sizing and sidebar commands. `my-status` hides `tabs`
+  when the space has at most one unsettled tab. Keep `my-status` **visible** for
+  Notes, the prompt editor and space profile commands; Notes itself is a pane.
+- Keep `mission-tui` for the palette toggle and `mission-tui-term` for terminal
+  binding. The controller must be present even though it draws no controls.
+- `terminal-and-tools` is a sizing boundary: moving the divider beside `jira`
+  resizes Sprint/PRs against the whole group, not just Git/Files. The compact
+  Git panel and the PR inbox are separate copies selected by props, not by ID.
+  When moving them, preserve their props and check layout options and key
+  targets before renaming blocks.
+
 ## Using this config at home (Pi)
 
-- Keep the home layout. `layouts/main-git.json` is the work layout, not a migration
-  target. Check `herdr-app status` for the active layout before editing. Port the
-  blocks you want, not terminal IDs, saved clicks or the work machine's settings.
-  In `main-git`, `terminal-and-tools` groups `main` with `workspace-tools` so
-  dragging the divider beside Sprint/PRs doesn't resize Git/Files instead.
-- Keep `my-status` visible if you use Notes, space profiles or automatic tab hiding.
-  It hides the block named `tabs` with one or fewer unsettled tabs. Notes is now a
-  pane in the current tab, not a layout block; the pane header supplies its title.
+Keep the home layout. Port the blocks you want, not terminal IDs, saved clicks
+or the work machine's settings. These are integration requirements, not a
+claim that the work setup has been tested with Pi.
+
+| Feature | What to check at home |
+|---|---|
+| Git, PRs, Sprint | No agent required. Check Git, `gh`, `acli` and the local settings below. |
+| File browsing and editing | No hooks required. External openers and previews depend on the host. |
+| New space or tab | Set the profile's `run` to the installed Pi command. |
+| Apply here | Copilot-only session recovery. A fresh Pi launch is not a resume. |
+| Agent indicators and navigation | Check that `agents()` reports Pi and its status transitions. |
+| File activity | Supply Pi tool events; focused filtering also needs matching session IDs. |
+| AI usage | Copilot logs only. Hide the block or add a Pi reader with explicit cost units. |
+| Ctrl+G prompt editor | Currently forwards Ctrl+G to non-Copilot programs. Adapt `my-status/prompt.js` and verify multiline submission. |
+| Tourist | Supports Copilot, Claude and Codex, not Pi. A Pi backend needs its own invocation and response parser. |
+| Mission TUI | Check runtime and state paths. Herdr agent counts and the Copilot log reader are separate. |
+
+### Bringing up a new machine
+
 - `space-layouts.json` is machine-local. For a fresh Pi session, first verify `pi`
   works in a Herdr shell, then use a profile leaf like `{"run":"pi"}`. Test with
   **Apply** in a new tab. **Apply here** closes the old tab and only knows how to
@@ -19,15 +72,33 @@
   `filetree.sessions`) and matching `session` values on file activity events.
   A Pi adapter needs to supply both and update `filetree`'s `focusedSession()` guard.
   Normal browsing and editing don't need hooks.
-- AI usage reads **Copilot** logs, not all Herdr agents. Hide it at home until
-  there's a Pi reader; don't treat missing cost data as zero or Pi tokens as AIC.
-  Ctrl+G (`my-status/prompt.js`), Tourist's Copilot calls and Mission TUI's Copilot
-  log reader also need separate adapters. Check Pi's installed extension and session
-  APIs rather than reusing Copilot lock files, CLI flags or event formats.
-- Check `settings().wsl` before using the Windows paths below. Verify `gh` and
-  `acli` on the machine running the commands. Configure `mods/git-panel/local.json`
-  and `mods/jira-sprint/local.json` locally if needed; both are ignored by Git.
-  Run `herdr-app check` on each adapted mod, then try it in the active layout.
+- Check Pi's installed extension and session APIs rather than assuming Copilot
+  lock files, CLI flags or event formats apply. Missing cost isn't zero; tokens aren't AIC.
+- Check `settings().wsl` before using Windows paths. The optional, Git-ignored
+  `mods/git-panel/local.json` accepts `{"reviewTeams":["org/team"]}` and
+  `mods/jira-sprint/local.json` uses `boardUrl` for the sprint board. Authenticate
+  the CLIs on the machine running them; don't put credentials in these files.
+- Run `herdr-app check` on each adapted mod, then try it in the active layout.
+  See [Troubleshooting](#troubleshooting) for checks that require a live window.
+
+## Data shared between mods
+
+Check these `shared()` keys before adding a new Git, GitHub or terminal reader.
+They hold the last published value, not a guarantee that the producer is running.
+
+| Producer | Key | Consumers and purpose |
+|---|---|---|
+| Git panel | `git-panel.branch` | Filetree and status bar reuse a recent matching repository snapshot. |
+| Git panel | `git-panel.index-changed` | Other Git panels, filetree and status bar invalidate stale reads after Git actions. |
+| PR inbox | `git-panel.prs` | Sprint links tickets to PRs; status bar reuses matching PR updates. |
+| PR inbox and status bar | `ci.prs` | Both reconcile check states by `owner/repo#number`. |
+| Sprint | `jira.summary` | PR rows and status bar link ticket keys to Jira. |
+| Status bar | `filetree.sessions` | Filetree and AI usage map a local terminal address to a Copilot session. |
+| Tab bar | `radio.owner`, `radio.feed` | Agent radio, synth scope and Mission TUI reuse terminal activity. |
+
+Match the machine and repository before reusing a Git snapshot. Check timestamps
+and invalidations, not just whether a value exists. Removing the PR inbox stops
+its cross-repository updates; the status bar still has its own branch PR reader.
 
 ## Themes
 
@@ -57,7 +128,7 @@
 - `mods/my-spaces`: right-clicking a repo/folder group header opens a Popover menu
   (anchored to a zero-width trigger at the header's right end; there is no `+`): "New space"
   (`space.new` in the group's folder) and, for git repos only, "New worktree". Left-click
-  folds; the fold chevron sits at the header's right end. Spaces under a group are indented
+  folds; the chevron replaces the leading folder icon or count on hover. Spaces under a group are indented
   `GROUP_INDENT` = 4 px.
 - Space right-click menu: my-spaces opens `mods/my-menu` (a `mod.clone` of the shipped `menu`); its LOCAL changes open `my-worktree` (not the shipped `worktree`) for New/Open/Remove worktree (remove dialog 460×270) and add an "Icon ›" submenu item (`tab === "space"`) that switches the popup to a 4×8 (32-swatch) Icon picker writing `shared("space.colors")`.
 - my-worktree New dialog (`renderNew`, 460×340 from my-spaces and my-menu): accent branch badge (`heading`), the input, a box previewing Folder / From / Space (`spaceName`), Cancel / accent Create buttons.
@@ -140,26 +211,56 @@
 
 ## Third-party mods: filetree, file-icons
 
-- `a/b` folds single-folder chains (on by default). Recent can filter to the
-  focused local Copilot session. Missing modification times stay blank rather
-  than showing Jan 1970. Git and Files share WSL watches via `tools/wsl-watch.py`
-  and reuse matching `git-panel.branch` data. The WSL mode section below supersedes
-  the older Windows hook path and shell-write limitations in the original setup.
+Based on [cybertron288/herdr-mods](https://github.com/cybertron288/herdr-mods)
+`34e7c33`, `filetree/mods/*`. Preserve these local changes when merging updates.
 
-Copied from https://github.com/cybertron288/herdr-mods (commit 34e7c33, `filetree/mods/*`). Local patch in `filetree` (re-apply after updating): an "Open in VS Code" header button (`openInCode` in main.js, `vscode.svg`, config key `vscode`: `code` or `code-insiders`). Also: no folder-name header. Recent's empty text says "the agent", not Claude. Indent is 8 px per level (`depth * 8` in the row builder; upstream 14). The header shows only while previewing a file (back, file name, actions); the VS Code button and Tree/Recent tabs are `controls` passed to `summary(t, controls)` and sit at the end of the branch line (or the "no git repo" line). No footer bar (removed; green commit flashes stay). Refresh timing matches git-panel: a 1.5 s tick reads when the watcher marked the tree stale, else every 15 s (8 s remote), pauses while Herdr isn't the active app, and skips when the last read was slow (cost×4); folders inside the WSL distro use `distro-watch.js` (a copy of git-panel's inotify watcher; keep the two in sync). "Send to agent" (menu, `a`, preview `@`): the menu hands it to its pane via shared `filetree.send {owner, abs, n}` (the popup is gone by then), and `sendToAgent` pastes 120 ms after `pane.focus`, because pasting at once left the text in the filetree. The button opens the git top (or the shown folder) in VS Code on Windows, using `--folder-uri vscode-remote://wsl+<distro>/<path>` for WSL machines, with the distro taken from `wslpath -w /`. Open with `pane.split {"mod":"filetree"}` (place is `none`). Double-click/Enter on a file: `config.json` `open` is `"window"` (a LOCAL value, `openWindow`): one Herdr window (key `filetree-editor`, 70%×80%) with filetree as its 30 px title bar (`props.bar`, `renderBar`) over a `file-editor` with props `{tab: "filetree-editor", window: true}` (LOCAL in file-editor: `window` stops left presses at its root, so only the title bar drags the window); each file is sent as `file-editor.open` with that tab, so files stack as editor tabs. The open window's id is module-level (`editorWindow`), cleared by the bar's `close()`, so it doesn't go stale across restarts. Agent activity works with Copilot via WSL hooks (not part of the mod): `~/.copilot/hooks/herdr-filetree.json` runs `~/.copilot/hooks/herdr-filetree-bridge.ts` (bun), an adapted copy of the mod's Claude `bridge.ts`. It maps Copilot's `tool_input.path` / `tool_result.text_result_for_llm`, parses Grep/Bash hits from text, picks up apply_patch file lines, and writes to `HERDR_FILETREE_DIR=/mnt/c/Users/fannar.kristinsson/.local/state/herdr-filetree` because the mod watches the Windows `home()`. That folder must exist before the pane opens, or the mod's watch loop quits until the pane is reopened. Files changed by shell commands aren't flashed in WSL spaces, because the mod skips folder watching for remote roots.
+### Browsing and opening files
 
-Opening it: the palette entry "Mod: File tree" (its `mod.json` `palette`, splits right of the focused pane), and the top-right "Files" button, because the `main-git` layout's `panel-body` block `files` now holds `filetree` instead of the shipped `files` mod (the block id stays `files` so my-tabs' button and per-space panel memory still work).
+- `main-git` embeds `files-compact` below Git. **Mod: File tree** opens a full
+  pane to the right. Neither needs the shipped Files button or `panel-body`.
+- `a/b` folds single-folder chains by default. Indent is 8 px. Missing dates
+  stay blank. The full view puts controls on the branch line, not in a separate
+  folder header. Preview has a back button and file actions. Green commit
+  flashes remain even though the footer is gone.
+- **Open in VS Code** (`openInCode`, `vscode.svg`) opens the Git root or shown
+  folder. Set `vscode` in `mods/filetree/config.json` to `code` or `code-insiders`.
+- **Double-click or Enter** uses the local `"open":"window"` setting. `openWindow`
+  reuses one `filetree-editor` window; `file-editor.open` adds files as tabs.
+  The filetree title bar (`props.bar`) clears `editorWindow` in `close()`.
+  Keep `{tab:"filetree-editor", window:true}` on the editor: it stops left
+  presses at the root so dragging selects text instead of moving the window.
+- **Send to agent** (menu, `a`, preview `@`) hands `filetree.send {owner, abs, n}`
+  from the popup to its pane. Keep the 120 ms delay after `pane.focus` in
+  `sendToAgent`; an immediate paste can land in filetree.
+
+### Refresh and Copilot activity
+
+- The 1.5 s tick checks for stale folders, with periodic reads every 15 s
+  locally or 8 s remotely. Reads pause when inactive and back off after slow
+  scans (cost × 4). Git and Files share the WSL watcher described below.
+- File changes and **agent attribution** are different. Recent uses a hook
+  outside this repo: `~/.copilot/hooks/herdr-filetree.json` runs
+  `~/.copilot/hooks/herdr-filetree-bridge.ts` with Bun. This adaptation of
+  `bridge.ts` extracts paths from Copilot tool inputs, Grep/Bash output and
+  `apply_patch` lines. Focused filtering needs the same session ID as `filetree.sessions`.
+- In WSL mode leave `HERDR_FILETREE_DIR` unset. The bridge writes to
+  `~/.local/state/herdr-filetree/activity.jsonl` **in the distro**.
+  `tools/wsl-watch.py --activity` returns complete lines. The cursor includes
+  inode, offset and boundary bytes to detect replacement or compaction.
+  `bashWrites` falls back to `find -newermt` without a live distro root watch.
 
 ## git-panel tweaks
 
-- PR check dots: pass `ansi2`, running `ansi3`, fail `ansi1`, the same as my-status. Not `t.blocked` for running: it is red in some themes.
-- PR list reads (`tick()`, before the `active === false` return): they run while Herdr is in the background, but not while its window is hidden. The slow-git-read wait (`cost * 4`) doesn't apply to them. Earlier they stopped while Herdr wasn't the active app and after slow git reads, so a finished Copilot review stayed shown.
-- PR rows also show a pulsing Copilot icon while Copilot reviews and a comment icon with the count of unresolved review threads, like my-status. `prs.js` reads them with the same logic as `mods/my-status/pr.js` (review requests, timeline, threads) and reads every 20 s while any PR is being reviewed. The icons `copilot.svg` and `comment.svg` are copies of my-status's.
+### Repository reads and controls
+
 Batched read (local): `refresh()` runs one `sh` script, `git.readScript(limit)`, and parses it with `git.parseRead`. Upstream's merged-branch read is a `merged` part of that script, run with the log; upstream's separate `Promise.all` of execs is not used. Updated to powertools 31438bf with `vendor/update.sh` (adds Refs filter, two-commit compare, bare sheet mode; `bare` keeps the local background).
 
-`mods/git-panel/main.js` `head()`: no "Git Panel" title (the repo name leads), and the Graph/Refs tabs use the filetree's Tree/Recent style (icon, label only on the selected one, `t.selected` when on, no container background).
-
-WSL mode: `watchFolder` never fires inside the distro. Keep `mods/git-panel/distro-watch.js` and `mods/filetree/distro-watch.js` identical. Both start `tools/wsl-watch.py`; a Linux lock elects one inotify owner per root. Subscribers read its latest batch in `cache/watches` every 600 ms, refreshing fully on skipped batches or owner changes. Removing a subscriber's `.live` file cancels it. Helpers renew after 9 min; over 8000 folders they exit 3 and panels fall back to their timers.
+In WSL mode keep `mods/git-panel/distro-watch.js` and `mods/filetree/distro-watch.js`
+identical. Both start `tools/wsl-watch.py`; a Linux lock elects one inotify owner
+per root. Subscribers read its latest batch in `cache/watches` every 600 ms,
+refreshing fully on skipped batches or owner changes. Removing a subscriber's
+`.live` file cancels it. Helpers renew after 9 min; over 8000 folders they exit
+3 and panels fall back to their timers.
 
 Auto-select (`read()`, `this.top`): when uncommitted changes appear the "work" row is selected; when HEAD moves to a new commit with a clean tree, that commit is selected. Only on a change within the same repo, not on first read.
 
@@ -167,7 +268,10 @@ The root (`render()`, id `git-panel`) has no `rounded(10)` or border: it sits in
 
 `head()`: no folder-name row; the repo row (`git-head`, the repo picker) shows only when the folder has several repositories. The branch row (`git-branch-row`) is: branch picker, fetch/pull/push, spacer, Graph/Refs. Right-click on either row opens the repo menu.
 
-Changed-file rows (`file()`): a click only marks the row (`this.picked`, `t.selected`); a double-click (`o.twice`) runs `floatDiff()`, which opens `git-diff` as an overlay window (key `git-diff-float`, 980×640, replaced on the next double-click). `source()` holds what `show()` used to build. `show()` (the diff pane) is no longer called from rows.
+### Floating diff
+
+Click a changed file to select it. Double-click (`o.twice`) calls `floatDiff()`
+to open or replace the `git-diff-float` window, not a split pane.
 
 `mods/git-diff/main.js` float mode (`props.float`, `props.request` = the `take()` request): no "last" restore/remember, no shared `git-diff.open` listening, × button and Esc close it, and only the header drags the window (body, review bar and buttons stop left `mouse_down`).
 
@@ -175,7 +279,25 @@ Resizing the float: the overlay API can't resize a window, so `floatDiff()` open
 
 Performance (`LOCAL` in `mods/git-panel/main.js` & `mods/git-diff/main.js`): `floatDiff()` seeds `request.seed` (`groups`, `head`/`from`) from `git-panel`'s in-memory status/stats so `git-diff` renders the sidebar on frame 0 and runs only the single clicked file's `git diff -U3` on open (skipping full-repo scans). On refreshes/unseeded opens, `read()` batches all git reads into one `sh` call using `git diff --raw --numstat -z` (`WORK_READ` / `FILES_READ`, 1 working-tree scan instead of 2). After the first file renders, `prefetchPatches()` fetches remaining tracked diffs in one background command (`WORK_PREFETCH` / range `git diff`, capped at 80 files / 12k lines / 2 MiB) into `this.patchCache`, and `this.docCache` (LRU 40) caches parsed docs so `select()` switches cached files synchronously and calls `cx.notify()` immediately on cache miss.
 
-PR section (local addition, under Changes): `mods/git-panel/prs.js` reads open PRs `author:@me` ("Mine") and `user-review-requested:@me` ("Review": only requests to the user, not their teams; Dependabot left out with `-author:app/dependabot`), across GitHub, on the panel's machine (`this.on`), using two `search` aliases in one GraphQL query posted directly to `https://api.github.com/graphql` via `fetch()` with a cached `gh auth token` (cleared on 401/403; falls back to `gh api graphql`). After a fetch, `publishAll()` writes all updated `shared("ci.prs")` entries in one call. One read per machine is shared by every panel copy (module map); every 60 s, 20 s while a check runs, 3 min after a failed read, never while folded or while Herdr isn't the active app (the panel's `tick()` rule). Start reads inside `cx.spawn` (`prs.start` marks it, `prs.fetch` runs in the task): a host `exec` begun from a timer callback outside a task never went on. A read still marked loading after 45 s (`STALE`: its copy closed and the task was cancelled) no longer blocks a new one. Rows: `pr-draft`/`pr-open` icon (copied from my-status), title (from GitHub's `titleHTML`, so gitmoji shortcodes like `:sparkles:` show as emoji; `plain()` drops tags and decodes entities), CI dot (rollup state), `repo #n · author (Review only) · age`, review decision (Review hides "Review required"); a click opens it in the browser. Header: fold chevron (`folded.prs`), Review/Mine tabs with counts (`prTab` in localStorage), refresh. Its own drag line above it (`prSplitter`, `prSplit` share of the panel, double-click resets); dragging it takes from Changes first, then the graph. `lower()` gets the panel's height minus the PR section.
+### PR inbox (`pr-review`)
+
+- This is a separate `git-panel` with `props.prsOnly: true` under Sprint.
+  Resize it with the layout divider. The header remembers Review/Mine in `prTab`.
+- **Mine** lists open PRs by `@me`. **Review** combines direct requests with
+  optional `reviewTeams` from `mods/git-panel/local.json`, excludes Dependabot,
+  deduplicates by repository and number, and sorts by most recently updated.
+  Team queries exclude your own PRs. Each search returns up to 50 results.
+- `prs.js` batches the searches in one GraphQL query per machine using a cached
+  `gh` token, with `gh api graphql` as fallback. Automated reads require a shown
+  inbox and an active, visible window. Intervals: 60 s normally, 20 s during CI
+  or Copilot review, 3 min after failure. Slow local Git scans don't delay them.
+- Call `prs.start` before spawning and run `prs.fetch` inside `cx.spawn`; host
+  `exec` from a bare timer callback stalled. A cancelled read stops blocking
+  retries after 45 s. `publishAll()` batches `ci.prs` changes.
+- Rows use `titleHTML` through `plain()` for gitmoji, pulse the Copilot icon
+  during review and count unresolved threads. CI uses `ansi2`/`ansi3`/`ansi1`
+  for pass/running/fail, not `t.blocked` (red in some themes). Click to open
+  the PR in a browser.
 
 ## PR hover card (pr-card)
 
@@ -199,12 +321,24 @@ PR section (local addition, under Changes): `mods/git-panel/prs.js` reads open P
 
 ## Status bar PR info (my-status)
 
-- Folder and branch: `where()` uses the focused terminal's folder; with a mod pane focused (files, changes) the
-  terminal last focused in that tab, then any terminal in the tab or space, then the space's folder. The branch
-  comes from the bar's own `git status --branch` (`branch()`), since Herdr's `space.branch` is empty while a mod
-  pane has focus.
-- Copilot agents: Copilot CLI can move to another folder (worktree) inside its session while its process and terminal cwd stay put. `mods/my-status/agent-dirs.js` finds the session whose `~/.copilot/session-state/<id>/inuse.<pid>.lock` belongs to the terminal's foreground pid (`hc get <t> --json`) or its child, and reads `execution_directory` from `execution-directory.json`. `where()` uses that folder for a Copilot terminal (`agents()` app `copilot`). It checks at most every 3 s per terminal.
-- Space switches are instant: `main.js` keeps each folder's last git read (`reads`, `current()`), and `pr.js` keeps each folder and branch's last PR read. The kept values show at once while a fresh read goes out. Each key is read on its own (`busy` is a Set), so a read still running for another space doesn't hold the new one back.
+### Folder and branch selection
+
+- `where()` prefers the focused terminal, then the last terminal focused in
+  that tab, any terminal in the tab, any in the space, and finally the space folder.
+- Copilot can change worktrees without changing the terminal cwd. At most once
+  every 10 s per terminal, `agent-dirs.js` matches the foreground PID from
+  `hc get <terminal> --json` or its child to `~/.copilot/session-state/<id>/inuse.<pid>.lock`.
+  The `execution_directory` in `execution-directory.json` overrides the terminal cwd.
+- While visible, the status bar checks every 6 s. `current()` can reuse a
+  matching `git-panel.branch` snapshot under 20 s old unless a newer Git action
+  invalidated it. Otherwise the bar reads `git status --branch` itself.
+  Herdr's `space.branch` is only a fallback: it can be empty with a mod focused.
+- Switching spaces shows cached values immediately when available. `main.js`
+  serializes Git reads (`busy`/`again`); `pr.js` tracks in-flight PR reads
+  separately by key, so different branches can load concurrently.
+
+### PR polling and chips
+
 - `mods/my-status/pr.js` (`PullRequest`) resolves `owner/repo` from `git remote get-url origin` and caches `gh auth token` per machine to post one GraphQL query directly to `https://api.github.com/graphql` via `fetch()` (falling back to `gh api graphql` with `-F` for `{owner}`/`{repo}` and `-f` for the branch). It polls every 60 s, every 20 s while CI is running or Copilot is reviewing, every 3 min when a branch has no PR (`NONE`), pauses while the window is hidden, and fetches right away when the folder or branch changes.
 - Chips after the branch name:
   - PR icon: draft (dim), ready (ansi2), merged (ansi5), closed (ansi1). Merged and closed PRs show only the icon.
@@ -217,6 +351,8 @@ PR section (local addition, under Changes): `mods/git-panel/prs.js` reads open P
 - Icons are in `mods/my-status/icons/` (`svg()` paths are relative to the config root, e.g. `mods/my-status/icons/copilot.svg`). The "N changed" and agent counts were removed on purpose.
 - If `gh` fails (PATH or auth), the chips silently show nothing.
 - `render()` calls pure `pr.syncKey(...)` and queues git/PR fetches via `scheduleSync(cx)` (`cx.timer.after(0, ...)`): `cx.notify()` throws during render ("This view could not be re-rendered"), so side effects and notifications stay outside `render()`.
+### Chip animation
+
 - Motion (`motion(cx)` in render, `effect`, `hop`, `later` in `main.js`), all native (`.spring`/`.transition`/`.loop`; only opacity, width, height, left, top can move, not color):
   - `this.chip` holds what the chips show, kept while they slide out. A new PR URL gets a new `chip.id` (element id `pr-<id>`): drawn at `top 9, opacity 0`, then 34 ms later at `0, 1` so the spring/transition runs. When the PR goes away it sinks out and is dropped after 320 ms.
   - CI state change: the new-color dot under an old-color dot that fades out (cross-fade), plus a ring (`rounded_full`, 1.5 px border) that grows 8 → 26 px and fades.
@@ -251,24 +387,39 @@ PR section (local addition, under Changes): `mods/git-panel/prs.js` reads open P
 - `curve_to(x, y, cx, cy)` takes the end point first. `.bg()` takes colors only. There's no clip or rotate: use an `overflow_hidden` div as a clip mask. `dash_array` works on strokes only. Mouse positions are window px: divide by `settings().zoom`.
 
 ## WSL mode (Settings › Machines › This computer → distro)
+
+`settings().wsl` means Herdr is using a distro as **This computer**. This is
+different from a named SSH machine. Local `exec` and `home()` use the distro;
+`appHome()` and the desktop app stay on Windows. Use `on` for remote commands.
+
+### Paths and programs
+
+- Native Windows branches check `!on && platform === "windows" && !settings()?.wsl`.
+  Use `wslpath -w` to pass guest paths to Windows programs. In WSL mode, don't
+  assume the Windows PATH is inherited. Use full `.exe` paths as in filetree's
+  `winExe()` and `my-status/notify.js`. Interactive shells here add System32,
+  Windows, PowerShell and VS Code's bin in `~/.bashrc`.
 - Mod `exec` doesn't read `~/.bashrc`, so it has no `SSH_AUTH_SOCK`. `~/.bashrc` links keychain's agent to `~/.ssh/agent.sock`, and `~/.ssh/config` gives `github.com` `IdentityAgent ~/.ssh/agent.sock`, so mods' git over SSH (Tourist PR fetch, git-panel fetch/pull/push) can use the key.
-The user's mods work both before and after switching to WSL mode. In WSL mode exec without `on` runs in the distro; `appHome()` stays on Windows.
-- Windows-only branches check `!on && platform === "windows" && !settings()?.wsl`. Call Windows programs by `.exe` name; paths go through `wslpath -w`.
-- filetree: `winPath()` for open/reveal. VS Code for local folders uses `vscode-remote://wsl+${settings().wsl}`. In WSL mode `tools/wsl-watch.py --activity` waits for changes to `$HOME/.local/state/herdr-filetree/activity.jsonl` and returns complete new lines. Filetree keeps the inode, byte offset and boundary bytes to detect replacement and in-place compaction. `bashWrites` falls back to `find -newermt` when the distro root has no live watcher. After switching, drop `HERDR_FILETREE_DIR=...` from `~/.copilot/hooks/herdr-filetree.json`.
+- `my-status/space-layouts.js` derives the Windows CLI path from `appHome()`
+  and converts it with `wslpath -u` to launch it from the distro.
+- `my-spaces` and `my-status` label the local machine "WSL". The Git panel
+  commit-message tool omits `cwd` in WSL mode.
+
+### Files and previews
+
+- Filetree uses `winPath()` for open/reveal and `vscode-remote://wsl+${settings().wsl}`
+  for local VS Code folders. For hook paths see [Copilot activity](#refresh-and-copilot-activity).
 - file-editor/preview.js: `guest()` maps appHome's `C:\` to `/mnt/c` for exec; `host()` maps it back for fs/promises.
   Wrap any new fs/promises call on a staged path in `host()` (e.g. `unlink(host(source))` in `readMarkdownImage`); `stamp()` skips PowerShell when `settings().wsl`.
-- my-status/space-layouts.js `exe()`: `wslpath -u` on the herdr-app.exe path, derived from appHome().
-- my-worktree: keychain fetch locally too; 0.1.20 fixes from the shipped worktree mod ported (parallel git, real errors).
-- my-spaces, my-status: local machine labelled "WSL". git-panel commit-message tool: no `cwd` in WSL mode.
-- Switched 2026-12-04. Verified: `home()` is `/home/fannar`, `appHome()` is `C:\\Users\\fannar.kristinsson\\.config\\herdr-app`. The old `localhost` spaces moved to this computer by themselves, with the same ids minus `localhost/` and their colours.
-- The Copilot hook no longer sets `HERDR_FILETREE_DIR`; the bridge writes to `~/.local/state/herdr-filetree` in the distro.
-- WSL mode starts terminals and mod `exec` without Windows' folders on PATH (interop works). Mods call Windows programs by full path in WSL mode (`winExe()` in filetree, notify.js). `~/.bashrc` adds System32, Windows, PowerShell and VS Code's bin back for terminals.
-- Copying from Copilot CLI (mouse select + Ctrl+C) put UTF-8 bytes on the clipboard as UTF-16 (mojibake) before that PATH fix; unconfirmed whether the fix solves it.
 - Image/PDF previews need `sudo apt install imagemagick poppler-utils` in the distro; HTML snapshots need Chromium.
 
 ## Pane header (my-pane)
 
-`mods/my-pane` is a clone of the shipped `pane` mod (`mod.clone`), used as the pane header in `layouts/main-git.json`. Its only change: a working agent shows the orbit spinner (`orbit.svg`, `spin(1100)`), as in my-tabs and my-agents, instead of the shipped `workspace-chrome/spinner.svg`. Header text is 11 px (shipped 12), and the layout sets the header height to 24 px.
+`mods/my-pane` is a clone of the shipped `pane` mod. `main-git` gives it
+24 px of height; it uses 11 px text and the same working-agent orbit spinner
+as `my-tabs` and `my-agents` (`orbit.svg`, `spin(1100)`). An explicit pane
+name wins over the mod's `mod.json` title, then the program/terminal fallback.
+Use `title` instead of drawing a second header in a mod such as Notes.
 
 ## Sidebar header (my-chrome)
 
@@ -288,8 +439,8 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 - Pane title "Dev servers" comes from `mod.json` `title`: my-pane uses a mod pane's `mod.json` title when it has one (so git-panel reads "Git Panel").
 - Sidebar: my-spaces starts and stops the same servers (`mods/my-spaces/dev.js`, a copy of ports' start/seek/stop/pull logic and scripts; keep the two in step). Worktree rows (`g.linked`): at the right end, a green port pill (`5173 ↗`, opens the URL) while running and a blue orbit (`dev/orbit.svg`, copied from my-agents, `t.ansi4`) while starting; on hover, output (opens the ports title-bar window) and red ■ stop, or green ▶ start when package.json has `start`/`dev`. The primary checkout's status belongs to the repo group header (`groupHeader`); its row shows only the hover buttons (output, ▶ via `startMain`, ■), with no pill, orbit or status line (`devControls` `quiet`). At the header's right end, like rows: pill/orbit always, output and ▶/■ on hover (▶ fetches first and asks to pull, `dev.startMain`). The header's leading slot shows the fold chevron on hover, else the space count when folded, else the folder icon (no trailing count or chevron). The menu anchor after it has `ml(-6)` to cancel the header's gap, so the right end lines up with rows. Transient states replace the branch line on rows and the folder name on the header (`devLine`): starting…/fetching…/pulling…, "N behind · pull? yes no", a question with yes/no chips (still sends y/n; `askLabel` shows "Generate API files?" for the remote-swagger prompt, else "asks"), red "exited N". Buttons stop left `mouse_down`/click so they don't select, fold or drag. `render(cx)` passes `cx` down to `row()` and `groupHeader()` for `dev.look`.
 - `dev.js` `script()` caches only a clean answer (exit 0). A failed or timed-out check (e.g. WSL busy at startup) retries after 10 s, so ▶ no longer stays hidden until reload.
-- The `dev` space layout profile (`space-layouts.json`) puts it right of the shell under Copilot (0.68 / 0.32).
-- Polling is tuned down because every mod `exec` starts a WSL session: my-status git status every 6 s, `agent-dirs.js` every 10 s per Copilot terminal.
+- The work machine's `dev` profile currently starts only Copilot. Open
+  **Mod: Dev servers** separately or add a `{"mod":"ports"}` leaf to a profile.
 
 ## AI usage (mods/ai-usage)
 
@@ -304,9 +455,13 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 
 Every mod you can open on its own has a command palette entry titled `Mod: <name>` (group `Mod`), as the first item of its `mod.json` `palette`. Both palettes read these: mine (Ctrl+Shift+P, `mods/palette`) and Herdr's own. They open with `pane.split {direction: "right", mod}` beside the focused pane, with these exceptions:
 - The four GPUI showcases (showcase, gpui-ui, gpui-vectors, gpui-editor) open in a new tab (`tab.new`).
+- **Mod: AI usage dashboard** opens a tab with `{"weekly":true}`; the regular
+  **Mod: AI usage** entry opens a pane.
+- **Mod: Mission TUI (toggle)** runs `layout.toggle` on `mission-tui`. It
+  doesn't install a missing controller or create a layout.
 - Tourist opens its full-screen popup (`mod.open`).
 - "Mod: Prompt editor" lives in `mods/my-status/mod.json` and runs `my-status.prompt` (the Ctrl+G opener), since the editor needs the focused agent's terminal.
-- "Mod: Notes" lives there too. Ctrl+Shift+G (`my-status.notes`) opens or focuses a scratchpad pane in this tab. Split without props so all tabs use the original per-space `notes:<space-id>` storage.
+- "Mod: Notes" lives there too. Ctrl+Shift+G (`my-status.notes`) opens or focuses a scratchpad pane in this tab. Split without props so all tabs use the original per-space `notes:<space-id>` storage. With `file-editor` focused, its more specific binding runs `file-editor.find-prev`.
 
 No entry: layout parts (my-spaces, my-agents, my-tabs, my-pane, my-chrome, my-status, my-menu, my-worktree), helpers (editor-links, file-icons, pr-card), the palette itself, and Herdr's shipped mods. The palette mod's own hardcoded openers were removed in favor of these entries. Add an entry like this when adding a mod.
 
@@ -321,7 +476,7 @@ No entry: layout parts (my-spaces, my-agents, my-tabs, my-pane, my-chrome, my-st
 Guided code tours and PR reviews, from CodeyPacker/herdr-mods `tourist/` at `c171a78`. Local patch: `loadPR` in `pr.js` runs the PR fetch with `exec` directly (120 s timeout) and puts git's last error lines in the "Could not fetch PR" message.
 Opened from the command palette ("Mod: Tourist", from its `mod.json` `palette`; my
 Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's own); no key (upstream's
-`ctrl-shift-g` clashes with git-panel). Local patches, marked `LOCAL`; re-apply them when updating:
+`ctrl-shift-g` is reserved globally for Notes). Preserve the `LOCAL` changes when merging updates:
 - Copilot CLI support (`agent.js` `askCopilot`, `constants.js` `COPILOT_TOOLS`/`COPILOT_FIX_TOOLS`,
   copilot first in `AGENTS`, `COPILOT_MODEL`: Claude Haiku 5.5, high effort). Detection falls back to `bash -lic "type -P"` because copilot lives under nvm.
 - WSL mode (`wsl.js`): `exec` runs in the distro, so Windows paths go through `guest()`,
@@ -353,15 +508,56 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
 
 ## Mission-control radio & mod polling conventions
 
+### Mission TUI
+
 - Mission TUI: `M` selects KNOT (trefoil). It shares LISSA's `drawStrand` in
   `tools/mission-tui/app.ts`; the glow is depth-sorted with the path so nearer
   strands cover it. On another machine check `NODE_BIN` and `APP_SCRIPT` in
   `mods/mission-tui/main.js` and `HERDR_MISSION_STATE` / `STATE_PATH` in the TUI.
-  Keep the `mission-tui` and `mission-tui-term` block IDs; restart the widget
-  to bind a local terminal instead of relying on the saved work terminal ID.
-- Shared radio feed: `mods/my-tabs/radio.js` is the single producer when the topbar radio is enabled (`my-tabs` visible in `layout()` and toggled on via palette "Toggle topbar radio"). It publishes `shared("radio.owner")` (`{ active, at }`) and `shared("radio.feed")` (`{ entries, at }`). `mods/synth-scope` and `mods/agent-radio` consume `shared("radio.feed")` instead of running their own `hc read` loops, falling back to local polling only when `my-tabs` is absent or topbar radio is off. In `radio` mode, `synth-scope` uses a 1 s slow loop instead of 30 fps ticks.
+  The TUI must read the same `data/mission-tui.json` the controller writes.
+- `ensureTerminal()` runs at startup and every 1.5 s. It finds the core
+  terminal labelled `herdr.widget=mission-tui` or starts one, then `bindBlock()`
+  points `mission-tui-term` at it. If that block is missing, the controller
+  can recreate it under `mission-tui`. Don't copy a terminal address between machines.
+
+### Radio feed
+
+- **Toggle topbar radio** enables the producer in `mods/my-tabs/radio.js`.
+  With the window visible it polls every 3 s if `my-tabs` **or** `mission-tui`
+  is visible. This lets Mission TUI receive updates when the tab bar auto-hides.
+- `radio.owner` is `{active}`; `radio.feed` is `{current, items, seq}`.
+  Mission TUI reads the current item and sequence. `agent-radio` and
+  `synth-scope` check for an active owner and visible `my-tabs` before relying
+  on the feed; otherwise they can poll locally. In radio mode `synth-scope`
+  uses a 1 s loop instead of 30 fps.
+
+### Polling and lifecycle
+
 - `mods/ci-strip/ci.js` caches `owner/repo` and `gh auth token` per machine and polls GitHub Actions REST (`?per_page=35`) directly via `fetch()` with `If-None-Match` (`ETag`); `304 Not Modified` responses trigger zero `cx.notify()` redraws and cost no REST rate-limit quota (falls back to `gh run list`).
 - Polling/lifecycle conventions across custom mods: guard `init()` timers/spawns with `if (checking()) return;`, release watches/editor state in `close()`, keep `setShared`/`run`/network spawns out of `render()` (defer via `cx.timer.after(0, ...)`), and gate background timers on `window()?.visible` plus visibility in the active layout/tab (`ci-strip`, `jira-sprint`, `filetree`, `tourist`, `my-status`, `my-spaces`).
+
+## Troubleshooting
+
+Start with `herdr-app status` (active layout and errors) and any `*.error`
+files in the config root. `herdr-app check <mod-folder>` checks initial rendering,
+not later async reads or interactions. From WSL, use the Windows CLI with a
+Windows path, for example from this config directory on the work machine:
+
+```sh
+app=/mnt/c/Users/fannar.kristinsson/AppData/Local/Programs/herdr-app/herdr-app.exe
+"$app" status | tr -d '\r'
+"$app" check "$(wslpath -w "$PWD/mods/filetree")" | tr -d '\r'
+```
+
+| Symptom | Check first |
+|---|---|
+| AI usage stuck reading or showing cached totals | Show the sidebar, check the refresh warning, then verify local `python3` with `sqlite3` and readable Copilot `events.jsonl` files. Don't delete archives to force a refresh. Pi sessions won't populate this reader. |
+| PR inbox stale or empty | Bring Herdr to the foreground, show the `prsOnly` block and refresh. Check `gh auth status` on the panel's machine and `reviewTeams` for missing team requests. |
+| Sprint missing tickets or board name | Check `acli jira auth status` locally. The ticket search and active sprint name are separate requests; `boardUrl` supplies the board for the name. |
+| Files update but Recent is empty | Turn off the focused-session filter. Check whether the hook is writing new activity lines in the distro. If unfiltered events appear, check `filetree.sessions` and the event's `session` instead of changing the filesystem watcher. |
+| Mission TUI blank after restart | Show `mission-tui`, verify the controller and runtime paths, then look for `herdr.widget=mission-tui` in `hc ls --json`. A running terminal with stale data points to the state path, not necessarily a launch failure. |
+| A command works in the shell but fails in a mod | Check `on`, working directory, executable path and SSH agent setup. Interactive shell startup files don't establish the environment for `exec`. |
+| Settings says “interrupted” or a preview won't revert | Check `layout.error` and `settings.error`. Keep the catalog in `themes-library/`. Don't remove a selected theme; reopen Browse themes to sweep unused, unedited previews. See [Themes](#themes). |
 
 ## Updating third-party mods (vendor/)
 
@@ -377,4 +573,4 @@ and refuses to start mid-merge. Then run `herdr-app check` on the mod and try it
 Upstream `*.test.*` files and Herdr's type files are left out. A new third-party mod: add a line
 to `mods.tsv`, then `vendor/update.sh <mod> <commit it was copied from> --adopt`.
 Bases adopted: powertools `8e61753`, cybertron288 `34e7c33`, CodeyPacker `c171a78`.
-The per-mod "re-apply after updating" notes above still describe what each local change is for.
+Use the per-mod notes above to check that local behavior survived the merge.
