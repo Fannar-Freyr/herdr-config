@@ -2,284 +2,303 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { settings, checking } from "herdr";
 
-// A snail that crawls across the status bar's empty middle. Each crawl is a native `left`
-// transition; script only runs at the few points where the motion changes.
-const SPEED = 13;          // px per second
-const SLOW = 22;           // px before an end where it starts slowing down
-const REST = 1600;         // ms it stands still at an end before turning
-const TURNED = 500;        // ms it waits after turning before setting off
-const SNAIL = 23, HIGH = 17, TRAIL = 56;
-const DROPS = 9;
-const MUTTER = 1200;     // ms of hovering before it speaks
+const SPEED = 13, SLOW = 22, REST = 1600, TURNED = 500;
+const SNAIL = 25, HIGH = 18, MARGIN = 14 + 16; // bar padding + gap
+const TRAIL = 76, DROPS = 13;
+const MUTTER = 1200, DOZE = 3000, NAG = 4000, RENAP = 3000;
 const SAYS = ["You disgust me.", "What's your problem, man?", "Ugh, leave me alone."];
-const DOZE = 3000;       // ms it takes to slow to a stop when every agent goes idle
 const INSULTS = ["loser", "nerd", "dork"];
-const NAG = 4000;
-const RENAP = 3000;      // ms after letting go of a woken snail before it sleeps again        // ms "Back to work" stays up
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-const now = () => Date.now();
 const zoom = () => settings()?.zoom ?? 1;
 
 export class Snail {
   constructor() {
-    this.width = 0;
-    this.left = 0;         // the rendered target
-    this.from = 0;         // where the current move began
-    this.t0 = 0; this.dur = 0;
-    this.easing = "linear";
-    this.dir = 1;          // 1: crawling right, -1: left
-    this.moving = false;
+    this.sizes = {};
+    this.min = 0; this.max = 0;
+    this.left = 0; this.dir = 1;
+    this.motion = null;
+    this.gen = 0;
     this.hovered = false;
-    this.drag = null;      // { x, left, moved } while pressed
-    this.started = false;
-    this.speech = 0;       // 0: quiet, 1: bubble placed (transparent), 2: shown
-    this.said = 0;
-    this.gen = 0;          // bumped to drop stale timers
-    this.sleepy = false;   // every agent is idle: slowing down, then asleep
-    this.asleep = false;   // stopped, dreaming in z's
-    this.origin = 0;       // the track's left edge in the bar, for the speech layer
-    this.naps = 0;         // bumped to drop stale "back to sleep" timers
-    this.statuses = null;  // agent address → last status, to spot new blocked/done
+    this.drag = null;
+    this.hoverId = 0;
+    this.speech = null;
+    this.sleepy = false; this.asleep = false;
+    this.statuses = null;
   }
 
-  max() { return Math.max(0, this.width - SNAIL); }
-  end() { return this.dir > 0 ? this.max() : 0; }
+  visible() { return this.max - this.min >= 24; }
   held() { return this.hovered || this.drag; }
-  stay() { return this.held() || this.sleepy; }
+  clamp(x) { return Math.max(this.min, Math.min(this.max, x)); }
+  end() { return this.dir > 0 ? this.max : this.min; }
 
-  // Where the snail is right now, estimated from the move in progress.
-  here() {
-    if (!this.moving || this.dur <= 0) return this.left;
-    const k = Math.min(1, (now() - this.t0) / this.dur);
-    const e = this.easing === "ease-out" ? 1 - (1 - k) * (1 - k) : k;
-    return this.from + (this.left - this.from) * e;
-  }
-
-  move(cx, target, dur, easing, then) {
-    this.from = Math.min(this.here(), this.max()); this.t0 = now();
-    this.left = target; this.dur = Math.max(16, dur); this.easing = easing;
-    this.moving = true;
-    const gen = ++this.gen;
-    cx.timer.after(this.dur, (cx) => { if (gen === this.gen) then(cx); });
-    cx.notify();
-  }
-
-  // Crawl toward the end it faces: steady, then slowing over the last stretch.
-  go(cx) {
-    const at = Math.min(this.here(), this.max()), end = this.end();
-    const brake = end - this.dir * SLOW;
-    // Ease-out starts at twice its average speed, so this leg joins the crawl smoothly.
-    const slow = (cx) => this.move(cx, end, (Math.abs(end - this.here()) * 2 / SPEED) * 1000, "ease-out", (cx) => this.arrive(cx));
-    if ((brake - at) * this.dir > 1) this.move(cx, brake, (Math.abs(brake - at) / SPEED) * 1000, "linear", slow);
-    else slow(cx);
-  }
-
-  // Stop where it is (a short settle, so the native transition ends there).
-  halt(cx) {
-    const at = this.here();
-    this.gen++;
-    this.from = at; this.left = at; this.t0 = now(); this.dur = 120; this.easing = "ease-out";
-    this.moving = false;
-    cx.notify();
-  }
-
-  arrive(cx) {
-    this.moving = false;
-    this.left = this.end();
-    const gen = ++this.gen;
-    cx.notify();
-    cx.timer.after(REST, (cx) => {
-      if (gen !== this.gen || this.stay()) return;
-      this.dir = -this.dir;
+  // All positions are relative to the bar, never to the changing branch/PR labels.
+  measure(part, width, cx) {
+    this.sizes[part] = width / zoom();
+    if (this.queued) return;
+    this.queued = true;
+    cx.timer.after(0, cx => {
+      this.queued = false;
+      const { bar, labels, hint } = this.sizes;
+      if (bar == null || labels == null || hint == null) return;
+      const visible = this.visible(), end = this.end(), at = this.here();
+      this.min = MARGIN + labels;
+      this.max = bar - MARGIN - hint - SNAIL;
+      if (!this.visible()) {
+        this.gen++; this.hoverId++;
+        this.drag = this.motion = this.speech = null;
+        this.hovered = false;
+        this.asleep = this.sleepy;
+      } else if (!visible) {
+        this.left = this.clamp(at);
+        this.wait(400, cx, cx => this.go(cx));
+      } else if (this.drag) {
+        this.left = this.clamp(at);
+      } else if (at !== this.clamp(at)) {
+        // A growing label overtook him. Slide clear instead of teleporting.
+        this.move(this.clamp(at), 240, "ease-out", cx, cx => {
+          if (this.sleepy && !this.drag) this.nap(cx);
+          else this.go(cx);
+        });
+      } else if (this.motion && end !== this.end()) {
+        if (this.sleepy) this.sleep(cx);
+        else this.go(cx);
+      }
       cx.notify();
-      cx.timer.after(TURNED, (cx) => { if (gen === this.gen && !this.stay()) this.go(cx); });
     });
   }
 
-  resize(width, cx) {
-    width /= zoom();
-    if (Math.abs(width - this.width) < 1) return;
-    this.width = width;
-    if (!this.started) {
-      // First placement shows it at the left, then it sets off (a later target change animates).
-      this.started = true;
-      this.left = 0;
-      const gen = ++this.gen;
-      cx.timer.after(400, (cx) => { if (gen === this.gen && !this.stay()) this.go(cx); });
-      cx.notify();
-    } else if (!this.stay()) {
-      this.go(cx);
-    } else if (this.left > this.max()) {
-      this.left = this.max(); cx.notify();
+  here() {
+    const m = this.motion;
+    if (!m) return this.left;
+    const k = Math.max(0, Math.min(1, (Date.now() - m.start) / m.duration));
+    const progress = m.easing === "ease-out" ? 1 - (1 - k) ** 2 : k;
+    return m.from + (this.left - m.from) * progress;
+  }
+
+  wait(ms, cx, then) {
+    const gen = ++this.gen;
+    cx.timer.after(ms, cx => { if (gen === this.gen) then(cx); });
+  }
+
+  move(target, ms, easing, cx, then) {
+    const duration = Math.max(16, Math.round(ms));
+    this.motion = { from: this.here(), start: Date.now(), duration, easing };
+    this.left = target;
+    this.wait(duration, cx, cx => { this.motion = null; then(cx); });
+    cx.notify();
+  }
+
+  go(cx) {
+    if (!this.visible() || this.held() || this.sleepy) return;
+    const end = this.end(), distance = (end - this.here()) * this.dir;
+    if (distance > SLOW + 1) {
+      this.move(end - this.dir * SLOW, (distance - SLOW) * 1000 / SPEED, "linear", cx, cx => this.go(cx));
+    } else {
+      this.move(end, distance * 2000 / SPEED, "ease-out", cx, cx => {
+        this.wait(REST, cx, cx => {
+          this.dir *= -1;
+          cx.notify();
+          this.wait(TURNED, cx, cx => this.go(cx));
+        });
+      });
     }
   }
 
-  hover(on, cx) {
+  halt() {
+    this.gen++;
+    this.left = this.clamp(this.here());
+    this.motion = null;
+  }
+
+  hover(on, cx, released = false) {
+    if (this.drag || (!released && this.hovered === on)) return;
     this.hovered = on;
-    const said = ++this.said;
-    this.speech = 0;
-    if (on && !this.asleep) cx.timer.after(MUTTER, (cx) => {
-      if (said !== this.said || !this.hovered) return;
-      this.line = SAYS[Math.floor(Math.random() * SAYS.length)];
-      this.speech = 1; cx.notify();
-      cx.timer.after(34, (cx) => { if (said === this.said) { this.speech = 2; cx.notify(); } });
-    });
-    if (this.drag) return;
-    if (on) this.halt(cx);
-    else if (!this.sleepy) this.go(cx);
+    const id = ++this.hoverId;
+    if (on) {
+      if (!this.sleepy) this.halt();
+      if (!this.asleep && !this.sleepy) cx.timer.after(MUTTER, cx => {
+        if (id === this.hoverId && !this.speech && !this.sleepy) this.say(pick(SAYS), 0, cx);
+      });
+    } else {
+      if (this.speech?.hover) this.speech = null;
+      this.go(cx);
+    }
+    cx.notify();
   }
 
   press(e, cx) {
     cx.stop_propagation();
-    this.halt(cx);
-    this.drag = { x: e.position.x, left: this.left, moved: false };
+    this.halt();
+    this.hoverId++;
+    this.drag = {
+      x: e.position.x, y: e.position.y, left: this.left, moved: false,
+      grip: (e.local_position?.x ?? SNAIL * zoom() / 2) / zoom(),
+      top: e.bounds?.y ?? e.position.y - HIGH * zoom() / 2,
+      height: e.bounds?.height ?? HIGH * zoom(),
+    };
+    cx.notify();
   }
 
   dragTo(e, cx) {
     const d = this.drag;
     if (!d) return;
-    if (e.pressed_button !== "left") { this.release(cx); return; }
+    if (e.pressed_button !== "left") { this.release(e, cx, true); return; }
+    this.slide(e, cx);
+  }
+
+  slide(e, cx) {
+    const d = this.drag;
     const dx = (e.position.x - d.x) / zoom();
     if (!d.moved && Math.abs(dx) < 3) return;
     d.moved = true;
-    // Moving a sleeping snail wakes it, and it complains.
-    if (this.asleep) { this.asleep = false; this.naps++; this.say(pick(SAYS), NAG, cx); }
-    const left = Math.max(0, Math.min(this.max(), d.left + dx));
-    if (left !== this.left) this.dir = left > this.left ? 1 : -1;
-    this.from = this.left = left; this.dur = 16; this.easing = "linear";
+    if (this.asleep) {
+      this.asleep = false;
+      this.say(pick(SAYS), NAG, cx);
+    }
+    const x = this.clamp(d.left + dx);
+    if (this.left === x) return;
+    this.dir = x > this.left ? 1 : -1;
+    this.left = x;
     cx.notify();
   }
 
-  release(cx) {
+  release(e, cx, cancelled = false) {
     const d = this.drag;
     if (!d) return;
+    if (!cancelled) this.slide(e, cx);
     this.drag = null;
-    if (!d.moved) this.dir = -this.dir;    // a click turns it around
-    if (this.sleepy && !this.asleep) {
-      const n = ++this.naps;
-      cx.timer.after(RENAP, (cx) => { if (n === this.naps && this.sleepy && !this.drag) { this.asleep = true; cx.notify(); } });
-    }
-    if (this.hovered || this.sleepy) cx.notify();
-    else this.go(cx);
+    const z = zoom(), x = d.grip + (e.position.x - d.x) / z + d.left - this.left;
+    const inside = !cancelled && x >= 0 && x <= SNAIL && e.position.y >= d.top && e.position.y <= d.top + d.height;
+    if (!d.moved && inside && Math.hypot(e.position.x - d.x, e.position.y - d.y) < 3 * z) this.dir *= -1;
+    this.hover(inside, cx, true);
+    if (this.sleepy && !this.asleep) this.wait(RENAP, cx, cx => this.nap(cx));
   }
 
-  // Follows the agents: asleep while every one is idle; nags when one turns blocked or done.
   sync(list, cx) {
     if (checking()) return;
-    const sleepy = list.every((a) => a.status === "idle");
+    const sleepy = list.every(a => a.status === "idle");
     const before = this.statuses;
-    this.statuses = new Map(list.map((a) => [a.address, a.status]));
-    const nag = before && list.some((a) => (a.status === "blocked" || a.status === "done") && before.get(a.address) !== a.status);
+    this.statuses = new Map(list.map(a => [a.address, a.status]));
+    const nag = before && list.some(a => (a.status === "blocked" || a.status === "done") && before.get(a.address) !== a.status);
     if (sleepy !== this.sleepy) {
       this.sleepy = sleepy;
-      cx.timer.after(0, (cx) => (this.sleepy ? this.sleep(cx) : this.wake(cx)));
+      this.hoverId++;
+      // sleep() and say() notify the view, which Herdr forbids during render.
+      if (sleepy) cx.timer.after(0, cx => {
+        if (this.sleepy && !this.asleep) this.sleep(cx);
+      });
+      else {
+        if (this.motion) this.halt();
+        this.asleep = false;
+        if (!this.drag) this.wait(400, cx, cx => this.go(cx));
+      }
     }
-    if (nag) cx.timer.after(0, (cx) => this.say(`Back to work, ${pick(INSULTS)}.`, NAG, cx));
+    if (nag) cx.timer.after(0, cx => {
+      if (!this.sleepy) this.say(`Back to work, ${pick(INSULTS)}.`, NAG, cx);
+    });
   }
 
-  // Slows to a stop over DOZE (ease-out from crawling speed), then sleeps.
   sleep(cx) {
-    if (!this.sleepy) return;
-    const nap = (cx) => { this.moving = false; this.asleep = true; cx.notify(); };
-    if (!this.moving) { this.gen++; return nap(cx); }
+    if (this.drag) return;
+    if (!this.motion) { this.nap(cx); return; }
     const at = this.here();
-    const room = Math.max(0, (this.end() - at) * this.dir);
-    const d = Math.min(room, (SPEED * DOZE) / 2000);
-    this.move(cx, at + this.dir * d, (d * 2 / SPEED) * 1000, "ease-out", nap);
+    const distance = Math.min(Math.abs(this.end() - at), SPEED * DOZE / 2000);
+    this.move(this.clamp(at + this.dir * distance), distance * 2000 / SPEED, "ease-out", cx, cx => this.nap(cx));
   }
 
-  wake(cx) {
-    if (this.sleepy) return;
-    this.asleep = false;
-    const gen = ++this.gen;
+  nap(cx) {
+    this.gen++;
+    this.asleep = true;
+    if (this.speech?.hover) this.speech = null;
     cx.notify();
-    cx.timer.after(400, (cx) => { if (gen === this.gen && !this.stay()) this.go(cx); });
   }
 
+  // Hover and timed lines have independent lifetimes: leaving during a drag can't
+  // dismiss the wake-up complaint, and an old timeout can't dismiss a newer line.
   say(line, ms, cx) {
-    const said = ++this.said;
-    this.line = line; this.speech = 1; cx.notify();
-    cx.timer.after(34, (cx) => { if (said === this.said) { this.speech = 2; cx.notify(); } });
-    cx.timer.after(ms, (cx) => { if (said === this.said && !this.hovered) { this.speech = 0; cx.notify(); } });
+    const speech = this.speech = { line, hover: !ms, shown: false };
+    cx.timer.after(34, cx => {
+      if (this.speech === speech) { speech.shown = true; cx.notify(); }
+    });
+    if (ms) cx.timer.after(ms, cx => {
+      if (this.speech === speech) { this.speech = null; cx.notify(); }
+    });
+    cx.notify();
   }
 
   view(t, cx, list = []) {
     this.sync(list, cx);
+    if (!this.visible()) return div().absolute().size(0);
     const side = this.dir > 0 ? "right" : "left";
-    const show = this.max() >= 24;
-    // Slime fades away behind it, oldest first; it shimmers a little while it's wet.
-    const drops = Array.from({ length: DROPS }, (_, i) => [0.05 + 0.4 * ((i + 1) / DROPS) ** 1.5, 1.6 + 1.6 * (i / (DROPS - 1))]);
-    const x = Math.min(this.left, this.max());
-    const glide = (el) => el.transition("left", { duration: this.dur || 16, easing: this.easing });
-    // Keyed by direction: after a turn it's a new trail on the other side, not one sliding across.
-    const trail = h_flex().id(`snail-trail-${side}`).absolute().top(0).h_full().w(TRAIL).gap(3.5).items_end().pb(7)
-      .left(this.dir > 0 ? x - TRAIL : x + SNAIL).map(glide)
-      .opacity(this.sleepy ? 0 : 1).transition("opacity", { duration: 2500, easing: "ease-in-out" })
-      .when(this.dir > 0, (el) => el.justify_end())
-      .children((this.dir > 0 ? drops : [...drops].reverse()).map(([o, s], i) => div().size(s).rounded(2).bg(t.muted)
-        .loop("opacity", { from: o, to: o * 0.45, period: 1500 + (i % 3) * 300, easing: "ease-in-out" })));
-    const critter = div().relative().w(SNAIL).h(HIGH)
-      .when(!this.hovered && !this.asleep, (el) => el.loop("top", { from: 0, to: 1, period: 1200, easing: "ease-in-out" }))
-      .child(svg(`mods/my-status/snail-body-${side}.svg`).absolute().top(0).left(0).w(SNAIL).h(HIGH).text_color(t.muted))
-      .child(svg(`mods/my-status/snail-shell-${side}.svg`).absolute().top(0).left(0).w(SNAIL).h(HIGH).text_color(t.ansi3));
-    // Slime may run off the track's ends; the track clips it.
-    return div().id("snail-track").flex_1().h_full().relative().overflow_hidden()
-      .on_size_change((size, cx) => this.resize(size.width, cx))
-      .on_window_mouse_move((e, cx) => this.dragTo(e, cx))
-      .on_window_mouse_up("left", (_e, cx) => this.release(cx))
-      .when(show, (el) => el.child(trail).child(h_flex().id("snail").absolute().top(0).h_full().items_center()
-        .when(Boolean(this.drag?.moved), (el) => el.cursor_grabbing()).when(!this.drag?.moved, (el) => el.cursor_grab())
-        .left(x).map(glide)
-        .on_hover((on, cx) => this.hover(on, cx))
-        .on_mouse_down("left", (e, cx) => this.press(e, cx))
-        .child(critter))
-        .when(this.asleep, (el) => el.child(this.zs(t, x))));
+    const m = this.motion;
+    // Only this parent moves. Decorations share its native position, not a second estimate.
+    return h_flex().id("snail").absolute().top(0).h_full().w(SNAIL).items_center().left(this.left)
+      .transition("left", { duration: m?.duration ?? 16, easing: m?.easing ?? "linear" })
+      .when(Boolean(this.drag), el => el.cursor_grabbing().on_window_mouse_move((e, cx) => this.dragTo(e, cx)))
+      .when(!this.drag, el => el.cursor_grab())
+      .on_hover((on, cx) => this.hover(on, cx))
+      .on_mouse_down("left", (e, cx) => this.press(e, cx))
+      .on_window_mouse_up("left", (e, cx) => this.release(e, cx))
+      .child(this.trail(t, side))
+      .child(div().relative().w(SNAIL).h(HIGH)
+        .when(Boolean(m) && !this.held() && !this.asleep, el => el.loop("top", { from: 0, to: 1, period: 1200, easing: "ease-in-out" }))
+        .child(svg(`mods/my-status/snail-body-${side}.svg`).absolute().top(0).left(0).w(SNAIL).h(HIGH).text_color(t.muted))
+        .child(svg(`mods/my-status/snail-shell-${side}.svg`).absolute().top(0).left(0).w(SNAIL).h(HIGH).text_color(t.ansi3)))
+      .when(this.asleep && !this.speech, el => el.child(this.zs(t)))
+      .when(Boolean(this.speech), el => el.child(this.bubble(t)));
   }
 
-  place(origin, cx) {
-    if (Math.abs(origin - this.origin) < 0.5) return;
-    this.origin = origin; cx.notify();
+  trail(t, side) {
+    const right = this.dir > 0;
+    const crawling = this.motion?.easing === "linear" && !this.sleepy;
+    const fade = this.motion ? Math.min(2800, this.motion.duration) : 700;
+    return div().id(`snail-trail-${side}`).absolute().bottom(6).h(4).w(TRAIL)
+      .left(right ? -TRAIL : SNAIL)
+      .children(Array.from({ length: DROPS }, (_, i) => {
+        const age = i / (DROPS - 1), fresh = 1 - age;
+        const offset = 2 + age * (TRAIL - 4);
+        const width = 1.5 + 3 * fresh ** 2;
+        // Lay down drops at crawl speed. When braking, evaporate the far end first.
+        const delay = crawling ? offset * 1000 / SPEED : fresh * fade * 0.55;
+        return div().id(`drop-${side}-${i}`).absolute().bottom(0).w(width).h(1.4 + fresh * 1.4)
+          .left(right ? TRAIL - offset - width : offset)
+          .opacity(crawling ? 0.1 + 0.56 * fresh : 0)
+          .transition("opacity", { delay: Math.round(delay), duration: crawling ? 500 : Math.round(fade * 0.45), easing: "ease-in-out" })
+          .child(div().size_full().rounded(2).bg(i % 4 === 1 ? t.ansi6 : t.muted)
+            .loop("opacity", { from: 0.58, to: 1, period: 1500 + (i % 4) * 220, easing: "ease-in-out" }));
+      }));
   }
 
-  // The bubble, in a zero-width layer at the track's left edge that the bar draws last, so it
-  // isn't clipped by the track and covers the branch or the palette hint.
-  // It glides exactly like the snail (same target, duration and easing), so the bubble keeps up.
-  speechLayer(t) {
-    const x = Math.min(this.left, this.max());
-    return div().id("snail-speech").absolute().top(0).h_full().w(0).left(this.origin + x)
-      .transition("left", { duration: this.dur || 16, easing: this.easing })
-      .when(this.speech > 0 && this.max() >= 24, (el) => el.child(this.bubble(t)));
+  zs(t) {
+    const right = this.dir > 0;
+    const z = (x, y, size) => div().absolute().left(x).top(y).w(10).h(14)
+      .whitespace_nowrap().text_size(size).font_semibold().text_color(t.ansi4);
+    return div().id("snail-zs").absolute().top(1).left(right ? SNAIL : -16).w(16).h(20)
+      .child(z(right ? 0 : 8, 5, 8).child("z"))
+      .child(z(right ? 6 : 0, 0, 11).frames([" ", "Z"], 1000));
   }
 
-  // Two frames, a second each: a small z by its face, then a bigger Z drifting up beside it.
-  zs(t, x) {
-    const ahead = this.dir > 0;
-    const face = ahead ? x + SNAIL - 3 : x - 5;
-    const z = (id, size, dx, top, frames) => div().id(id).absolute().top(top).w(10)
-      .map((el) => el.left(ahead ? face + dx : face - dx))
-      .text_size(size).font_semibold().text_color(t.ansi4).frames(frames, 1000);
-    return div().id("snail-zs").absolute().top(0).left(0).size_full()
-      .child(z("snail-z1", 8, 0, 4, ["z", "z"]))
-      .child(z("snail-z2", 11, 6, -1, [" ", "Z"]));
-  }
-
-  // A small speech bubble in front of it, fading in.
   bubble(t) {
-    const ahead = this.dir > 0;
-    return h_flex().id(`snail-says-${ahead ? "right" : "left"}`).absolute().top(0).h_full().items_center()
-      .map((el) => (ahead ? el.left(SNAIL + 9) : el.right(9)))
-      .opacity(this.speech === 2 ? 1 : 0).transition("opacity", { duration: 260, easing: "ease-out" })
-      .when(!ahead, (el) => el.child(this.speechBox(t)).child(this.tail(t, "left")))
-      .when(ahead, (el) => el.child(this.tail(t, "right")).child(this.speechBox(t)));
-  }
-
-  speechBox(t) {
-    return div().px(6).py(1).rounded(6).bg(t.ansi15)
-      .text_size(10.5).italic().text_color(t.ansi0).whitespace_nowrap().child(this.line ?? SAYS[0]);
-  }
-
-  // A notch pointing back at the snail.
-  tail(t, facing) {
-    return svg(`mods/my-status/speech-tail-${facing === "right" ? "left" : "right"}.svg`).flex_none().w(6).h(8).text_color(t.ansi15);
+    const x = this.here(), room = this.sizes.bar - x - SNAIL;
+    // Leave room for a whole timed line's travel, including the braking leg.
+    const needed = (this.speech.width ?? 170) + 10;
+    const travel = this.motion ? SPEED * NAG / 1000 : 0;
+    const ahead = this.dir > 0 ? room : x, behind = this.dir > 0 ? x : room;
+    const inFront = ahead >= needed + travel || (behind < needed && ahead - travel > behind);
+    const right = inFront === (this.dir > 0);
+    const space = (inFront ? ahead - travel : behind) - 10;
+    const font = Math.min(10.5, Math.max(8, (space - 18) / (this.speech.line.length * 0.56)));
+    const tail = svg(`mods/my-status/speech-tail-${right ? "left" : "right"}.svg`).flex_none().w(6).h(8).text_color(t.ansi15);
+    const box = div().flex_none().px(6).py(1).rounded(6).bg(t.ansi15)
+      .text_size(font).italic().whitespace_nowrap().text_color(t.ansi0).child(this.speech.line);
+    return h_flex().id("snail-speech").absolute().top(0).h_full().items_center()
+      .on_size_change((size, cx) => {
+        if (!this.speech || font < 10.5 || Math.abs((this.speech.width ?? 0) - size.width / zoom()) < 1) return;
+        this.speech.width = size.width / zoom();
+        cx.notify();
+      })
+      .map(el => right ? el.left(SNAIL + 9) : el.right(SNAIL + 9))
+      .opacity(this.speech.shown ? 1 : 0).transition("opacity", { duration: 260, easing: "ease-out" })
+      .children(right ? [tail, box] : [box, tail]);
   }
 }

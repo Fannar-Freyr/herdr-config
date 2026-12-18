@@ -6,7 +6,7 @@
 import { exec, shared, setShared, appHome, readTextFile } from "herdr";
 
 const FRAGMENT = [
-  "fragment P on PullRequest { number title titleHTML bodyHTML url isDraft updatedAt reviewDecision",
+  "fragment P on PullRequest { number title titleHTML bodyHTML url isDraft updatedAt reviewDecision headRefOid headRefName",
   "repository { nameWithOwner } author { login }",
   "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
   // Local addition: Copilot reviewing and unresolved review threads, as my-status's pr.js reads them.
@@ -38,7 +38,7 @@ function buildQuery(teams) {
   ];
   const variables = { mine: MINE, review: REVIEW };
   teams.forEach((team, i) => { variables[`team${i}`] = TEAM_REVIEW(team); });
-  return { query: `query(${vars.join(", ")}) { ${fields.join(" ")} } ${FRAGMENT}`, variables };
+  return { query: `query(${vars.join(", ")}) { viewer { login } ${fields.join(" ")} } ${FRAGMENT}`, variables };
 }
 // Skipped and neutral checks count as passed in GitHub's rollup.
 const CHECKS = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail", PENDING: "running", EXPECTED: "running" };
@@ -87,26 +87,44 @@ function ticketLinks(html) {
 }
 
 function shape(n) {
+  const title = plain(n.titleHTML, n.title);
+  const tickets = ticketLinks(n.bodyHTML);
+  const keys = new Set();
+  for (const text of [title, n.headRefName]) {
+    for (const match of (text ?? "").matchAll(/(?:^|[^A-Z0-9])([A-Z][A-Z0-9_]*-\d+)(?![A-Z0-9])/gi)) {
+      keys.add(match[1].toUpperCase());
+    }
+  }
+  for (const [key, url] of Object.entries(tickets)) {
+    if (/\/browse\//i.test(url)) keys.add(key);
+  }
   return {
-    number: n.number, title: plain(n.titleHTML, n.title), url: n.url, draft: Boolean(n.isDraft),
+    number: n.number, title, url: n.url, draft: Boolean(n.isDraft),
+    branch: n.headRefName, keys: [...keys],
     repo: n.repository?.nameWithOwner ?? "", author: n.author?.login ?? "ghost",
-    updated: Date.parse(n.updatedAt) / 1000, review: n.reviewDecision ?? null,
+    updated: Date.parse(n.updatedAt) / 1000, oid: n.headRefOid, review: n.reviewDecision ?? null,
     checks: CHECKS[n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state] ?? null,
     reviewing: reviewing(n),
     unresolved: (n.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved).length,
-    tickets: ticketLinks(n.bodyHTML),
+    tickets,
   };
 }
 
 // { at, loading, error, data: { mine: [...], review: [...] }, running } or null before a read.
 export function get(on) { return reads.get(on ?? "") ?? null; }
 
+export function invalidate(on) {
+  const r = get(on);
+  if (r) r.invalid = true;
+}
+
 export function due(on, now) {
   const r = get(on);
   if (!r) return true;
   if (busy(r)) return false;
-  if (r.at == null) return true;
-  return now - r.at > (r.error && !r.data ? FAILED : r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r));
+  if (r.invalid || r.at == null) return true;
+  if (r.error) return now - r.at > FAILED;
+  return now - r.at > (r.running ? RUNNING : EVERY) || (now - r.at > AGAIN && behind(r));
 }
 
 // Local patch: shared "ci.prs" ({"owner/repo#1": {s, at}}) keeps this list and my-status's PR
@@ -147,11 +165,18 @@ async function authToken(on) {
   } catch { return null; }
 }
 
+function complete(json, variables) {
+  if (json?.errors?.length) throw new Error(json.errors[0].message || "Incomplete GitHub response");
+  if (Object.keys(variables).some(k => !Array.isArray(json?.data?.[k]?.nodes))) throw new Error("Incomplete PR lists");
+  return json.data;
+}
+
 async function graphql(on) {
   const teams = await reviewTeams();
   const { query, variables } = buildQuery(teams);
   const tok = await authToken(on);
   if (tok) {
+    let json;
     try {
       const res = await globalThis.fetch("https://api.github.com/graphql", {
         method: "POST",
@@ -165,16 +190,16 @@ async function graphql(on) {
       if (res.status === 401 || res.status === 403) {
         tokens.delete(on ?? "");
       } else if (res.ok) {
-        const json = await res.json();
-        if (json?.data) return json.data;
+        json = await res.json();
       }
     } catch { /* fall back to gh CLI */ }
+    if (json) return complete(json, variables);
   }
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(variables)) args.push("-f", `${k}=${v}`);
   const res = await exec("gh", args, { on, timeout: 30000 });
   if (res.code !== 0) throw new Error(res.stderr.trim().split("\n")[0] || "gh failed");
-  return JSON.parse(res.stdout || "null")?.data;
+  return complete(JSON.parse(res.stdout || "null"), variables);
 }
 
 // Marks a read as begun, or says one already is (null). `fetch` does it: started inside a
@@ -182,7 +207,7 @@ async function graphql(on) {
 export function start(on) {
   const key = on ?? "", was = reads.get(key);
   if (busy(was)) return null;
-  const r = { ...was, loading: true, started: Date.now() };
+  const r = { ...was, loading: true, invalid: false, started: Date.now() };
   reads.set(key, r);
   return r;
 }
@@ -190,8 +215,8 @@ export function start(on) {
 export async function fetch(on, r) {
   try {
     const d = await graphql(on);
-    if (!d) throw new Error("GitHub sent no data");
-    const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map(shape);
+    if (get(on) !== r || r.invalid) return;
+    const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map((n) => ({ ...shape(n), viewer: d.viewer?.login }));
     const seen = new Set();
     const review = [];
     for (const [k, v] of Object.entries(d)) {
@@ -206,10 +231,16 @@ export async function fetch(on, r) {
     review.sort((a, b) => b.updated - a.updated);
     r.data = { mine: list(d.mine), review };
     r.running = [...r.data.mine, ...r.data.review].some((p) => p.checks === "running" || p.reviewing);
-    const ciEntries = [];
-    for (const p of [...r.data.mine, ...r.data.review]) if (p.checks) ciEntries.push([`${p.repo}#${p.number}`, p.checks]);
+    const ciEntries = [], items = {};
+    for (const p of [...r.data.mine, ...r.data.review]) {
+      const key = `${p.repo}#${p.number}`;
+      if (p.checks) ciEntries.push([key, p.checks]);
+      items[key] = { oid: p.oid, updated: p.updated, checks: p.checks, draft: p.draft,
+        reviewing: p.reviewing, unresolved: p.unresolved, keys: p.keys, url: p.url, branch: p.branch };
+    }
+    setShared("git-panel.prs", { on: on ?? null, at: r.started, items });
     publishAll(ciEntries);
     r.error = null;
   } catch (e) { r.error = String(e?.message ?? e); }
-  r.loading = false; r.at = Date.now();
+  finally { r.loading = false; r.at = Date.now(); }
 }

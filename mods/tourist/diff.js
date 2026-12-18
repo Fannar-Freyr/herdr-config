@@ -86,13 +86,5 @@ export function nearestRow(rows, line) {
   return best;
 }
 
-/**
- * At most `max` rows, around row `at` when the file's diff is longer. The diff view draws every
- * row it is given on each frame, so a whole long file (a new file is all diff) is too much: the
- * app gives up on the frame and shows "could not be re-rendered".
- */
-export function windowRows(rows, at, max = 400) {
-  if (rows.length <= max) return rows;
-  const start = Math.max(0, Math.min(rows.length - max, at - Math.floor(max / 2)));
-  return rows.slice(start, start + max);
-}
+// The native view draws every row it receives, so page large diffs rather than dropping rows.
+export const PAGE_SIZE = 400;

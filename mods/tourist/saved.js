@@ -17,15 +17,14 @@ function hash(text) {
 
 /**
  * The saved-plan key for a tour, or null for one that isn't saved. `head` is the commit the
- * tour is about: the PR's head for a PR, else the repo's HEAD. PR keys keep the shape they
- * had when only PRs were saved, so those saved plans still load.
+ * tour is about: the PR's head for a PR, else the repo's HEAD.
  */
 export function planKey({ root, scope, depth, head, pr, feature, ticket = null }) {
   if (!head) return null;
   if (scope === "pr") {
     // A ticket review must not reuse a generic PR tour, or one made for older requirements.
     const context = ticket ? `-ticket-${ticket.number}-${hash(JSON.stringify([ticket.title, ticket.description ?? "", ticket.criteria ?? [], ticket.summary ?? "", ticket.reviewFeedback ?? ""]))}` : "";
-    return pr ? `${safe(`${root}#pr-${pr.number}`)}-${head.slice(0, 12)}${pr.sinceOid ? `-since-${pr.sinceOid.slice(0, 12)}` : ""}-${depth}${context}` : null;
+    return pr ? `${safe(`${root}#pr-${pr.number}`)}-${head.slice(0, 12)}-${pr.mergeBase.slice(0, 12)}${pr.sinceOid ? `-since-${pr.sinceOid.slice(0, 12)}` : ""}-${depth}${context}` : null;
   }
   if (scope === "commit" || scope === "repo") return `${safe(root)}-${scope}-${head.slice(0, 12)}-${depth}`;
   if (scope === "feature") return `${safe(root)}-feature-${hash(feature.trim().toLowerCase())}-${head.slice(0, 12)}-${depth}`;
@@ -36,7 +35,7 @@ export function planKey({ root, scope, depth, head, pr, feature, ticket = null }
 export async function loadSavedPlan(key) {
   try {
     const s = JSON.parse((await readTextFile(`${dir()}/${key}.json`)) ?? "null");
-    return s && Array.isArray(s.plan?.stops) ? s : null;
+    return s && Array.isArray(s.plan?.stops) && s.plan.stops.length ? s : null;
   } catch { return null; }
 }
 

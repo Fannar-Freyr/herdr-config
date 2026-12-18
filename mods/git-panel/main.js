@@ -69,7 +69,7 @@ const PR_HEAD = 30, PR_LEAST = 90;
 const TICK = 1500, HERE_EVERY = 15000, THERE_EVERY = 8000;
 // GitHub is asked this often, and this often while a workflow runs. A repository that is not
 // there is asked about again after a while: a remote may have been added.
-const HUB_EVERY = 60000, HUB_RUNNING = 15000, HUB_AGAIN = 600000;
+const HUB_EVERY = 60000, HUB_RUNNING = 15000, HUB_AGAIN = 120000;
 const NOTE_FOR = 5000;
 // How deep repositories are looked for under the pane's folder, and how long what was found is
 // believed. The depth is that of the `.git` inside one, so 6 finds a repository five folders
@@ -133,11 +133,12 @@ function terminalFolder(space, tab) {
 // Whether a copy of this mod in the layout is on screen: no block around it hidden, and every
 // stack around it showing its way. A copy in a window can't be told from that one: it is
 // on screen as long as it is open (`shows()`).
-function visible() {
+function visible(prsOnly, compact) {
   const walk = (node, shown) => {
     if (!node || typeof node !== "object") return null;
     const here = shown && !node.hidden;
-    if (node.content?.mod === MOD) return here;
+    if (node.content?.mod === MOD && !!node.content.props?.prsOnly === prsOnly &&
+        !!node.content.props?.compact === compact) return here;
     let found = null;
     for (const child of node.children ?? []) {
       const r = walk(child, here && (node.type !== "stack" || node.active === child.id));
@@ -177,6 +178,7 @@ export default class GitPanel extends View {
       return;
     }
     this.prsOnly = p?.prsOnly === true;
+    this.compact = p?.compact === true;
     if (this.prsOnly) {
       this.pending = {};
       this.tasks = [];
@@ -184,7 +186,7 @@ export default class GitPanel extends View {
       this.on = this.where()?.on ?? null;
       if (checking()) return;
       cx.timer.every(TICK, (cx) => this.tick(cx));
-      this.after(cx, (cx) => this.readPrs(cx));
+      if (app()?.visible !== false && app()?.active !== false && this.shows() && prs.due(this.on, Date.now())) this.after(cx, (cx) => this.readPrs(cx));
       return;
     }
     // Props { root, on } pin the folder shown, whatever has the focus: for a test window. Read
@@ -194,7 +196,6 @@ export default class GitPanel extends View {
     // Opened as a pane in a tab (keys.json passes props { inTab: true }): the layout can't say
     // whether it shows, so it does while the shown tab has a Git Panel pane.
     this.inTab = p?.inTab === true;
-    this.compact = p?.compact === true;
     this.pending = {};
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
@@ -261,6 +262,7 @@ export default class GitPanel extends View {
   }
 
   close() {
+    this.turn++;
     this.closeCard();
     for (const w of this.watches ?? []) w?.cancel?.();
     if (this.pending?.commitDrafts !== undefined) localStorage.setItem("commitDrafts", this.pending.commitDrafts);
@@ -276,13 +278,13 @@ export default class GitPanel extends View {
     // draws only what is on screen. So a pane in another space or tab doesn't follow the focus
     // there, and still has its own repository read when it comes back.
     if (this.inTab) return Boolean(this.drawnIn) && this.drawnIn === focused()?.tab;
-    return visible();
+    return visible(this.prsOnly, this.compact);
   }
 
   // The folder the pane is in, and the repository chosen for it when one was.
   folder() { return JSON.stringify(this.where()); }
 
-  key() { const at = this.folder(); return `${at}|${this.choice[at] ?? ""}`; }
+  key() { const at = this.folder(); return `${this.compact ? "compact" : "full"}|${at}|${this.choice[at] ?? ""}`; }
 
   // Something to remember, written at the next draw (see `pin` in init for why not here).
   remember(name, value) { this.pending[name] = value; }
@@ -319,6 +321,9 @@ export default class GitPanel extends View {
 
   // Nothing is known about the repository shown: another one is, or none.
   reset() {
+    this.lastResult = this.sentBranch = null;
+    this.retryAt = 0;
+    this.forceHub = false;
     this.context = null; this.root = null; this.on = null; this.common = null; this.state = null;
     this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.stashes = []; this.remoteNames = [];
     // The branches whose commits are all in HEAD.
@@ -348,9 +353,10 @@ export default class GitPanel extends View {
   tick(cx) {
     const now = Date.now();
     if (this.prsOnly) {
+      if (app()?.visible === false || app()?.active === false || !this.shows()) return;
       const on = this.where()?.on ?? null;
-      if (on !== this.on) { this.on = on; this.readPrs(cx); return; }
-      if (app()?.visible !== false && prs.due(this.on, now)) this.readPrs(cx);
+      if (on !== this.on) { this.closeCard(); this.on = on; cx.notify(); }
+      if (prs.due(this.on, now)) this.readPrs(cx);
       const prAt = prs.get(this.on)?.at;
       if (prAt !== this.prsSeen) { this.prsSeen = prAt; cx.notify(); }
       return;
@@ -363,7 +369,7 @@ export default class GitPanel extends View {
     // the panel stale, and the first tick with Herdr active again reads at once. A request or a
     // command still runs, and reads after it (`act()`, `refresh`): it doesn't wait for a tick.
     // `app` is Herdr's `window()`: the name `window` is the drawing one (`paint_path`).
-    if (app()?.active === false) { this.away = true; return; }
+    if (app()?.active === false || app()?.visible === false) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
     if (!this.shows()) return;
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
@@ -371,13 +377,15 @@ export default class GitPanel extends View {
     if (!this.compact && this.view === "graph" && this.nearEnd(true)) this.loadMore(cx);
     // A read that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the reads would run back to back.
+    if (this.loading) return;
+    if (this.retryAt) {
+      if (now >= this.retryAt) this.refresh(cx);
+      return;
+    }
     if (now - this.last < this.cost * 4) return;
     if (this.stale || now - this.last > (this.on ? THERE_EVERY : HERE_EVERY)) this.refresh(cx);
     this.peek(now, cx);
     if (this.root && now - this.hubAt > (!this.hub?.repo ? HUB_AGAIN : this.hub.running ? HUB_RUNNING : HUB_EVERY)) this.readHub(cx);
-    // Another copy read them.
-    const prAt = prs.get(this.on)?.at;
-    if (prAt !== this.prsSeen) { this.prsSeen = prAt; cx.notify(); }
     if (this.note && !this.note.error && now - this.note.at > NOTE_FOR) { this.note = null; cx.notify(); }
   }
 
@@ -386,6 +394,7 @@ export default class GitPanel extends View {
   // fires inside the distro, so those folders get distroWatch() (distro-watch.js).
   watch(cx) {
     if (this.on || !this.root || this.watching === this.root) return;
+    for (const w of this.watches) w?.cancel?.();
     const root = this.root, dirs = [root];
     // A worktree keeps its refs in its repository's folder, which is somewhere else.
     if (this.common && !this.common.startsWith(`${root}/`)) dirs.push(this.common);
@@ -393,12 +402,13 @@ export default class GitPanel extends View {
     // to a repository would add a loop every time.
     const turn = (this.turn = (this.turn ?? 0) + 1);
     this.watching = root;
-    dirs.forEach((dir, i) => cx.spawn(async () => {
+    dirs.forEach((dir, i) => cx.spawn(async (cx) => {
       try {
         while (this.turn === turn) {
-          this.watches[i] = inDistro(dir, this.on) ? distroWatch(dir) : watchFolder(dir);
-          await this.watches[i];
-          if (this.turn === turn) this.stale = true;
+          const changed = () => { if (this.turn === turn) this.stale = true; };
+          this.watches[i] = inDistro(dir, this.on) ? distroWatch(dir, cx, changed) : watchFolder(dir);
+          const paths = await this.watches[i];
+          if (paths?.length) changed();
         }
       } catch (e) {
         // Too big to watch in the distro: left to the timer, as watchFolder's limit is.
@@ -418,13 +428,25 @@ export default class GitPanel extends View {
       this.showDraft(null);
     }
     if (!cwd) { this.error = "No folder"; return; }
+    const before = this.lastResult, failed = this.error, retrying = Boolean(this.retryAt);
+    this.retryAt = 0;
     this.loading = true; this.stale = false; this.last = Date.now();
     cx.spawn(async (cx) => {
       try { await this.read(cwd, on, context); }
-      catch (e) { if (this.key() === context) this.error = String(e?.message ?? e); }
+      catch (e) {
+        if (this.key() === context) {
+          const message = String(e?.message ?? e);
+          if (/took longer than|timed? out/i.test(message)) {
+            // A timed-out read says nothing about the repository or normal scan cost.
+            this.retryAt = Date.now() + (retrying ? 15000 : 3000);
+            this.error = "Git took too long. Retrying automatically…";
+          } else this.error = message;
+        }
+      }
       this.loading = false; this.cost = Date.now() - this.last;
       if (this.again) { this.again = false; this.stale = true; }
-      cx.notify();
+      if (!before || before !== this.lastResult || failed !== this.error || this.drewLoading) cx.notify();
+      this.drewLoading = false;
       if (this.key() === context) this.watch(cx);
     });
   }
@@ -443,6 +465,7 @@ export default class GitPanel extends View {
   }
 
   async read(cwd, on, context) {
+    const started = Date.now();
     const folder = this.folder(), chosen = this.choice[folder];
     // The page asked for when this read began: "Load more" may ask for the next one meanwhile.
     const limit = this.limit, mark = `\x1egp${Math.random().toString(36).slice(2)}`;
@@ -464,6 +487,21 @@ export default class GitPanel extends View {
     const status = part("status"), refs = part("refs"), stashes = part("stashes");
     if (status.code !== 0) throw new Error(part("status.err").out.trim() || "git status failed");
     const st = git.parseStatus(status.out), dirty = st.staged.length + st.unstaged.length > 0;
+    // Only the layout's default checkout can speak for its focused folder.
+    if (this.compact && !this.pin && !this.inTab && !chosen) {
+      // Share only metadata, never the working tree's file names or patches.
+      const summary = { cwd, root: at.root, on: on ?? null, branch: st.branch, upstream: st.upstream,
+        ahead: st.ahead, behind: st.behind, oid: st.oid, clean: !dirty };
+      const signature = JSON.stringify(summary);
+      if (signature !== this.sentBranch || started - this.sentAt >= 10000 || this.indexChange > this.sentAt) {
+        this.sentBranch = signature;
+        this.sentAt = started;
+        setShared("git-panel.branch", { ...summary, at: started });
+      }
+    }
+    const result = JSON.stringify([context, at.root, at.state, at.key, status.out, part("unstaged").out,
+      part("staged").out, part("remotes").out]);
+    if (!this.error && this.root && this.lastResult === result && !at.parts.log && this.sel) return;
     // The log comes only when what it depends on changed (its key: refs, stashes, HEAD, page).
     // One that failed is not kept, and is asked for again.
     const log = at.parts.log;
@@ -509,6 +547,7 @@ export default class GitPanel extends View {
     if (!this.sel) this.sel = dirty ? { kind: "work" } : st.oid && this.index.has(st.oid) ? { kind: "commit", sha: st.oid } : null;
     if (this.sel?.kind === "commit") this.load(this.sel.sha);
     this.between();
+    this.lastResult = result;
   }
 
   // The repositories there are to choose from, for the folder the pane is in: the one it is
@@ -540,7 +579,7 @@ export default class GitPanel extends View {
     if (!survey || survey.repos.length < 2 || survey.peeking) return;
     if (now - (survey.peekedAt ?? 0) < Math.max(PEEK_EVERY, (survey.peekCost ?? 0) * 10)) return;
     survey.peeking = true;
-    const on = survey.on ?? null, roots = survey.repos.slice(0, PEEK_MOST).map((r) => r.root);
+    const on = survey.on ?? null, roots = survey.repos.slice(0, PEEK_MOST).map((r) => r.root).filter(root => root !== this.root);
     cx.spawn(async (cx) => {
       const began = Date.now(), states = {};
       try {
@@ -553,9 +592,10 @@ export default class GitPanel extends View {
           }));
         }
       } finally {
+        const changed = JSON.stringify(survey.states) !== JSON.stringify(states);
         survey.states = states; survey.peekedAt = Date.now(); survey.peekCost = Date.now() - began; survey.peeking = false;
+        if (changed) cx.notify();
       }
-      cx.notify();
     });
   }
 
@@ -653,14 +693,22 @@ export default class GitPanel extends View {
   readHub(cx) {
     if (this.hubBusy || !this.root) return;
     const root = this.root, on = this.on;
+    const force = this.forceHub;
+    this.forceHub = false;
     this.hubBusy = true; this.hubAt = Date.now();
     cx.spawn(async (cx) => {
       try {
-        const repo = this.hubRoot === root && this.hub?.repo ? this.hub.repo : await hub.repo(root, on);
-        const data = repo ? await hub.read(root, on) : {};
-        if (this.root === root) { this.hub = { repo, ...data }; this.hubRoot = root; cx.notify(); }
+        const repo = await hub.repo(root, on, cx);
+        if (this.root !== root || this.on !== on) return;
+        if (!repo && this.hubRoot === root && this.hub?.repo) return;
+        const data = repo && await hub.read(root, on, this.compact, repo.url, force, cx);
+        if (this.root === root && this.on === on) {
+          const next = { repo, ...data };
+          this.hubRoot = root;
+          if (JSON.stringify(this.hub) !== JSON.stringify(next)) { this.hub = next; cx.notify(); }
+        }
       } catch { /* no marks */ }
-      this.hubBusy = false;
+      finally { this.hubBusy = false; }
     });
   }
 
@@ -725,6 +773,12 @@ export default class GitPanel extends View {
     const draft = this.drafts.get(key);
     const revision = draft?.revision;
     const done = await ops.perform(r);
+    if (!done.error) {
+      const at = Date.now();
+      this.indexChange = at;
+      setShared("git-panel.index-changed", { root: r.root, on: r.on ?? null, at, op: r.op });
+      if (r.op === "push") prs.invalidate(r.on);
+    }
     if (!done.error && r.op === "commit") {
       this.writers.delete(key);
       if (draft) {
@@ -745,7 +799,7 @@ export default class GitPanel extends View {
     }
     this.stale = true;
     this.refresh(cx);
-    if (!done.error && (r.op === "push" || r.op === "tag-push")) this.hubAt = 0;
+    if (!done.error && (r.op === "push" || r.op === "tag-push")) { this.hubAt = 0; this.forceHub = true; }
   }
 
   say(text) { this.note = { text, at: Date.now() }; }
@@ -1277,9 +1331,9 @@ export default class GitPanel extends View {
       return v_flex().flex_none().border_b(1).border_color(t.border)
         .child(h_flex().id("git-branch-row").h(36).px(12).gap(6).items_center()
           .child(svg(CHROME("git-branch")).size(12).flex_none().text_color(t.muted))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(branch || "No repository"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(branch || (this.loading || this.retryAt ? "Reading repository…" : "No repository")))
           .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h)))
-          .when(Boolean(this.root), (x) => x.child(this.button(t, "git-refresh", ICON("fetch"), "Refresh", (cx) => { this.stale = true; this.refresh(cx); }, { spin: Boolean(this.loading) }))))
+          .when(Boolean(this.root || this.retryAt || this.error), (x) => x.child(this.button(t, "git-refresh", ICON("fetch"), "Refresh", (cx) => { this.stale = true; this.refresh(cx); }, { spin: Boolean(this.loading) }))))
         .when(Boolean(this.state), (e) => e.child(div().px(12).py(5).text_size(11.5).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
         .when(Boolean(this.note), (e) => e.child(h_flex().id("git-note").px(12).py(5).gap(8).items_start().text_size(11.5)
           .text_color(this.note?.error ? t.ansi1 : t.muted)
@@ -1693,13 +1747,21 @@ export default class GitPanel extends View {
       CHANGES_REQUESTED: ["Changes requested", t.ansi1, true],
       REVIEW_REQUIRED: ["Review required", t.dim, false],
     };
+    const jira = shared("jira.summary");
+    const localSpaces = spaces().filter((s) => s.machine === this.on);
     const row = (p, i) => {
       const decision = !mine && p.review === "REVIEW_REQUIRED" ? null : decisions[p.review];
       const repo = p.repo.slice(p.repo.indexOf("/") + 1);
       const m = PR_TITLE_RE.exec((p.title ?? "").trim());
       const parsed = m ? { type: m[1], scope: m[2], bang: m[3] ?? "", gitmoji: m[4], jira: m[5], subject: m[6].trim() } : null;
       const badgeColor = parsed ? typeColor(parsed.type) : t.muted;
-      const jiraUrl = parsed ? p.tickets?.[parsed.jira.toUpperCase()] ?? null : null;
+      const key = parsed?.jira ?? p.keys.find((k) => jira?.tickets?.[k] || p.tickets[k]) ??
+        p.keys.find((k) => p.title.includes(k) || p.branch?.includes(k));
+      const ticket = jira?.tickets?.[key];
+      const jiraUrl = key && (jira?.site ? `${jira.site}/browse/${key}` : p.tickets[key]);
+      const ticketPattern = key && new RegExp(`(?:^|[^A-Z0-9])${key}(?![A-Z0-9])`, "i");
+      const matches = ticketPattern?.test(p.branch ?? "") ? localSpaces.filter((s) => s.branch === p.branch) : [];
+      const space = matches.length === 1 ? matches[0] : null;
       return v_flex().id(`git-pr-${this.prTab}-${i}`).flex_none().px(9).py(6).gap(3).rounded(7)
         .bg(tint(t.foreground, 0.025)).border(1).border_color(tint(t.foreground, 0.07))
         .cursor_pointer().hover((s) => s.bg(t.hover).border_color(tint(t.foreground, 0.15)))
@@ -1714,19 +1776,26 @@ export default class GitPanel extends View {
             .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
             .child(svg(ICON("comment")).size(12)).child(String(p.unresolved))))
           .when(Boolean(p.checks), (e) => e.child(div().flex_none().w(7).h(7).rounded(4).bg(checkColor(t, p.checks)))))
-        .when(Boolean(parsed), (e) => e.child(h_flex().gap(5).items_center().min_w(0)
-          .child(div().flex_shrink(1).min_w(0).truncate().px(5).h(17).flex().items_center().rounded(4)
+        .when(Boolean(key), (e) => e.child(h_flex().gap(5).items_center().min_w(0)
+          .when(Boolean(parsed), (el) => el.child(div().flex_shrink(1).min_w(0).truncate().px(5).h(17).flex().items_center().rounded(4)
             .bg(tint(badgeColor, 0.14)).text_size(10.5).font_medium().text_color(badgeColor)
             .child(`${parsed.type}(${parsed.scope})${parsed.bang}`))
-          .child(div().flex_none().h(17).flex().items_center().pb(2).text_size(11).child(parsed.gitmoji))
+          .child(div().flex_none().h(17).flex().items_center().pb(2).text_size(11).child(parsed.gitmoji)))
           .child(div().id(`git-pr-jira-${this.prTab}-${i}`).flex_none().px(5).h(17).flex().items_center().rounded(4)
             .bg(tint(t.foreground, 0.07)).font_family(mono).text_size(10).text_color(t.muted)
             .when(Boolean(jiraUrl), (el) => el.cursor_pointer()
               .hover((s) => s.bg(tint(t.accent, 0.18)).text_color(t.accent))
-              .tooltip(`Open ${parsed.jira}`)
+              .tooltip(ticket ? `${key} · ${ticket.status} · ${ticket.summary}` : `Open ${key}`)
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); this.closeCard(); if (/^https:\/\//.test(jiraUrl)) cx.open_url(jiraUrl); }))
-            .child(parsed.jira))))
+            .child(key))
+          .when(Boolean(space), (el) => el.child(h_flex().id(`git-pr-space-${this.prTab}-${i}`).gap(3).min_w(0)
+            .items_center().text_size(10.5).text_color(t.ansi2).cursor_pointer().hover((s) => s.text_color(t.accent))
+            .tooltip(`Switch to space: ${space.name} · ${p.branch}`)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => { cx.stop_propagation(); this.closeCard(); run("space.select", { id: space.id }); })
+            .child(svg(CHROME("branch")).size(11).flex_none())
+            .child(div().min_w(0).truncate().child(space.name))))))
         .child(h_flex().gap(4).items_center().min_w(0).text_size(10.5).text_color(t.dim)
           .child(svg(ICON(p.draft ? "pr-draft" : "pr-open")).size(12).flex_none().text_color(p.draft ? t.dim : t.ansi2))
           .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(repo))
@@ -1741,9 +1810,24 @@ export default class GitPanel extends View {
     };
     const list = data?.[this.prTab] ?? [];
     const say = (text, color) => div().px(8).py(8).text_size(12).text_color(color ?? t.dim).child(text);
+    const empty = !(r?.error && !data) && Boolean(data) && !list.length;
+    const emptyState = () => {
+      const iconPath = mine ? ICON("pr-open") : CHROME("circle-check");
+      const accent = mine ? t.muted : t.ansi2;
+      const tone = mine ? t.foreground : accent;
+      return v_flex().size_full().items_center().justify_center().px(16).gap(8)
+        .child(h_flex().size(36).rounded(18).items_center().justify_center()
+          .bg(tint(tone, mine ? 0.05 : 0.1))
+          .border(1).border_color(tint(tone, mine ? 0.09 : 0.22))
+          .child(svg(iconPath).size(17).text_color(accent)))
+        .child(v_flex().items_center().gap(2)
+          .child(div().text_size(12.5).font_medium().text_color(t.muted)
+            .child(mine ? "No open pull requests" : "All caught up"))
+          .child(div().text_size(11.5).text_color(t.dim)
+            .child(mine ? "Pull requests you open will appear here." : "Nothing is waiting for your review.")));
+    };
     const rows = r?.error && !data ? [say(`Could not read pull requests: ${r.error}`, t.ansi1)]
       : !data ? [say("Reading pull requests…")]
-      : !list.length ? [say(mine ? "You have no open pull requests." : "Nothing is waiting for your review.")]
       : list.map(row);
     return v_flex().size_full().min_h(0)
       .child(h_flex().id("git-prs-head").h(standalone ? 36 : PR_HEAD).flex_none().px(standalone ? 10 : 6).gap(3).items_center()
@@ -1757,8 +1841,10 @@ export default class GitPanel extends View {
           (cx) => this.readPrs(cx), { spin: Boolean(r?.loading) }))))
       .when(standalone, (e) => e.child(div().flex_none().h(1).bg(t.border)))
       .when(open, (e) => e.child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("git-prs").absolute().inset_0().overflow_y_scroll().px(standalone ? 8 : 6).py(standalone ? 8 : 0).pb(6).gap(5).children(rows))
-        .child(Scrollbar.vertical("git-prs").absolute().inset_0())));
+        .when(empty, (el) => el.child(emptyState()))
+        .when(!empty, (el) => el
+          .child(v_flex().id("git-prs").absolute().inset_0().overflow_y_scroll().px(standalone ? 8 : 6).py(standalone ? 8 : 0).pb(6).gap(5).children(rows))
+          .child(Scrollbar.vertical("git-prs").absolute().inset_0()))));
   }
 
   // Above the files two commits differ by: the two of them, the older one first. A click on
@@ -1844,6 +1930,7 @@ export default class GitPanel extends View {
     for (const [name, value] of Object.entries(this.pending)) localStorage.setItem(name, value);
     this.pending = {};
     if (this.inTab) this.drawnIn = focused()?.tab ?? this.drawnIn;
+    if (this.loading) this.drewLoading = true;
     const shown = this.shows();
     if (shown && this.key() !== this.context) this.after(cx, async (cx) => { if (this.key() !== this.context) this.refresh(cx); });
     const index = shown && shared("git-panel.index-changed");

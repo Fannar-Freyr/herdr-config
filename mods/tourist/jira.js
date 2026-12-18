@@ -23,18 +23,19 @@ function adfText(node) {
   return inner;
 }
 
-/** `{ key, title, status, url, text }` for a ticket, or null when acli is missing or can't read it. */
+/** Site discovery is optional: it must not block the ticket itself. */
 export async function loadJira(key, on) {
   if (!key) return null;
-  const script = `acli jira auth status 2>/dev/null | sed -n 's/.*Site: *//p'; echo '---'; acli jira workitem view "$1" --json --fields summary,description,status`;
-  let r;
-  try { r = await exec("sh", ["-c", script, "sh", key], { on, timeout: 20_000 }); } catch { return null; }
-  const cut = r.stdout.indexOf("---");
-  if (r.code !== 0 || cut < 0) return null;
   try {
-    const site = r.stdout.slice(0, cut).trim();
-    const f = JSON.parse(r.stdout.slice(cut + 3)).fields ?? {};
+    const [r, auth] = await Promise.all([
+      exec("acli", ["jira", "workitem", "view", key, "--json", "--fields", "summary,description,status"], { on, timeout: 20_000 }),
+      exec("acli", ["jira", "auth", "status"], { on, timeout: 4000 }).catch(() => null),
+    ]);
+    if (r.code !== 0) return null;
+    const site = /Site:\s*(?:https?:\/\/)?([^\s/]+)/i.exec(auth?.stdout ?? "")?.[1];
+    const f = JSON.parse(r.stdout).fields;
+    if (!f?.summary) return null;
     const text = (typeof f.description === "string" ? f.description : adfText(f.description)).replace(/\n{3,}/g, "\n\n").trim();
-    return { key, title: f.summary ?? "", status: f.status?.name ?? "", url: site ? `https://${site}/browse/${key}` : null, text: text.slice(0, 4000) };
+    return { key, title: f.summary, status: f.status?.name ?? "", url: site ? `https://${site}/browse/${key}` : null, text };
   } catch { return null; }
 }

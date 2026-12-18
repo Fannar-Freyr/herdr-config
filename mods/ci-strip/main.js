@@ -41,19 +41,20 @@ export default class CiStrip extends View {
     this.loading = false;
     this.busy = false;
     this.etag = null;
-    this.lastAt = 0;
+    this.nextAt = 0;
+    this.failures = 0;
     this.inspect = null; // failed run object when inspecting
     this.failedJobs = null;
     this.inspectError = null;
     this.inspectLoading = false;
     this.rerunning = false;
     if (checking()) return;
-    if (this.shows()) this.refresh(cx, { manual: true });
-    cx.timer.every(5000, (cx) => {
-      if (app()?.visible === false || !this.shows() || this.busy) return;
-      const anyRunning = (this.runs ?? []).some((r) => r.state === "running");
-      if (Date.now() - this.lastAt >= (anyRunning ? POLL_RUNNING : POLL_IDLE)) this.refresh(cx);
-    });
+    this.poll(cx);
+    cx.timer.every(5000, (cx) => this.poll(cx));
+  }
+
+  poll(cx) {
+    if (!this.busy && Date.now() >= this.nextAt && app()?.visible !== false && this.shows()) this.refresh(cx);
   }
 
   shows() {
@@ -74,6 +75,7 @@ export default class CiStrip extends View {
       let changed = false;
       try {
         const res = await fetchRuns(DEFAULT_REPO, undefined, { etag: prevEtag, force: manual });
+        this.failures = 0;
         this.etag = res.etag ?? this.etag;
         if (!res.unchanged) {
           this.runs = res.runs;
@@ -84,13 +86,16 @@ export default class CiStrip extends View {
           changed = true;
         }
       } catch (e) {
+        this.failures++;
         this.error = String(e?.message ?? e);
         changed = true;
       }
       const wasLoading = this.loading;
       this.busy = false;
       this.loading = false;
-      this.lastAt = Date.now();
+      const running = this.runs?.some((r) => r.state === "running");
+      this.nextAt = Date.now() + (this.failures ? Math.min(300000, 15000 * 2 ** (this.failures - 1))
+        : running ? POLL_RUNNING : POLL_IDLE);
       if (changed || wasLoading) cx.notify();
     });
   }
@@ -227,9 +232,9 @@ export default class CiStrip extends View {
   }
 
   render(cx) {
-    if (!checking() && !this.busy && !this.refreshQueued && (this.runs === null || Date.now() - this.lastAt >= POLL_IDLE)) {
+    if (!checking() && !this.busy && !this.refreshQueued && Date.now() >= this.nextAt && app()?.visible !== false) {
       this.refreshQueued = true;
-      cx.timer.after(0, (cx) => { this.refreshQueued = false; if (this.shows()) this.refresh(cx); });
+      cx.timer.after(0, (cx) => { this.refreshQueued = false; this.poll(cx); });
     }
     const t = theme();
     const mono = settings().font_family ?? "JetBrains Mono";

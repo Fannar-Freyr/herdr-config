@@ -11,6 +11,13 @@
       "args": {},
       "group": "Mod",
       "words": "prompt copilot draft ctrl+g"
+    },
+    {
+      "title": "Mod: Notes",
+      "group": "Mod",
+      "command": "my-status.notes",
+      "args": {},
+      "words": "scratchpad notes editor memo"
     }
   ]
 }

@@ -155,7 +155,7 @@ async function quick(command, args, cx) {
 }
 
 // The tab's pane tree with weights, from herdr-core's document on that machine.
-async function tree(machine, tab) {
+async function tree(machine, tab, pending = false) {
   let text;
   // This computer in WSL mode is the distro: read the file directly, no process.
   if (!machine && settings()?.wsl) text = await readTextFile(`${home()}/.local/state/herdr-core/default/docs.json`).catch(() => null);
@@ -168,6 +168,7 @@ async function tree(machine, tab) {
   for (const s of JSON.parse(text)?.["herdr-app"]?.value?.spaces ?? []) {
     for (const t of s.tabs ?? []) if (t.id === id) return t.root;
   }
+  if (pending) return null;
   throw new Error("Couldn't find the tab in herdr-core's layout.");
 }
 
@@ -480,7 +481,11 @@ export class SpaceLayouts {
     for (const [leaf] of shells) if (leaf.name) run("pane.rename", { pane: at.get(leaf), name: leaf.name });
     const focus = shells.find(([leaf]) => leaf.run)?.[0] ?? shells[0]?.[0];
     if (focus && opts.focus !== false) run("pane.focus", { pane: at.get(focus) });
-    if (opts.before) await opts.before();
+    // Only typing a resume command needs to wait for the old session to exit.
+    const ready = opts.before?.();
+    const sizing = this.size(name, profile, tab, machine, at, cx)
+      .catch(e => console.warn(`space layout sizes: ${e}`));
+    await ready;
     const runs = shells.filter(([leaf]) => leaf.run);
     // Typed while the sizes settle; a shell keeps what's typed before its prompt.
     if (runs.length) cx.spawn(async (cx) => {
@@ -488,14 +493,14 @@ export class SpaceLayouts {
       await Promise.all(runs.map(([leaf, t]) => exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" "$1"', local(t), leaf.run], { on: machine, timeout: 10_000 })
         .catch((e) => console.warn(`space layout run: ${e}`))));
     });
-    try { await this.size(name, profile, tab, machine, at, cx); }
-    catch (e) { console.warn(`space layout sizes: ${e}`); }
+    await sizing;
   }
 
   // Drags each border to its share, then reads back where it landed: each drag
   // shows how many px a whole share is for that border. Each border and direction
   // is learned on its own: Herdr moves a border by different amounts depending on the pane dragged.
   async size(name, profile, tab, machine, at, cx) {
+    if (isLeaf(profile) || focused()?.tab !== tab) return;
     const key = `scale4:${name}`;
     localStorage.removeItem(`scale:${name}`); // older per-container caches
     localStorage.removeItem(`scale2:${name}`);
@@ -508,13 +513,17 @@ export class SpaceLayouts {
     const containers = (n) => isLeaf(n) ? 0 : 1 + n.children.reduce((a, c) => a + containers(c), 0);
     const all = containers(profile);
     // herdr-core's document lags the splits a little; wait until it shows them all.
-    let doc = await tree(machine, tab);
+    let doc = await tree(machine, tab, true);
     for (const started = Date.now(); pair(profile, doc).length < all && Date.now() - started < 1500;) {
-      await cx.sleep(30);
-      doc = await tree(machine, tab);
+      if (focused()?.tab !== tab) return;
+      await cx.sleep(machine ? 30 : 15);
+      doc = await tree(machine, tab, true);
     }
+    const stuck = new Set();
     for (let pass = 0; pass < 4; pass++) {
+      if (focused()?.tab !== tab) break;
       const pairs = pair(profile, doc);
+      if (pairs.length !== all) break;
       const sent = []; // [container index, border, cum before, px]
       for (const [i, [p, d]] of pairs.entries()) {
         const now = shares(d.children), want = shares(p.children);
@@ -524,7 +533,7 @@ export class SpaceLayouts {
           (errs[a] > 0) !== (errs[b] > 0) ? 0 : errs[a] > 0 ? b - a : a - b);
         for (const k of order) {
           const err = errs[k];
-          if (Math.abs(err) < 0.003) continue;
+          if (Math.abs(err) < 0.003 || stuck.has(`${i}.${k}`)) continue;
           const px = Math.round(Math.abs(err) * (scale.get(`${i}.${k}${err > 0 ? "+" : "-"}`) ?? GUESS[p.type]));
           if (px < 2) continue;
           const grow = err > 0;
@@ -539,7 +548,8 @@ export class SpaceLayouts {
       const started = Date.now();
       let landed = false;
       while (!landed && Date.now() - started < 1500) {
-        await cx.sleep(30);
+        if (focused()?.tab !== tab) return;
+        await cx.sleep(machine ? 30 : 15);
         doc = await tree(machine, tab);
         const after = pair(profile, doc);
         landed = sent.every(([i, k, before]) => after[i] && Math.abs(cum(shares(after[i][1].children), k) - before) > 0.0005);
@@ -547,6 +557,8 @@ export class SpaceLayouts {
       const after = pair(profile, doc);
       for (const [i, k, before, px, way] of sent) {
         const delta = after[i] ? Math.abs(cum(shares(after[i][1].children), k) - before) : 0;
+        // Don't wait another 1.5 s for a clamped border, but finish the others.
+        if (delta <= 0.0005) stuck.add(`${i}.${k}`);
         if (px >= 20 && delta > 0.002) scale.set(`${i}.${k}${way}`, px / delta); // small drags are mostly rounding
       }
     }

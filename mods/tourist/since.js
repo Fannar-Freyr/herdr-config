@@ -4,7 +4,7 @@
 import { appHome, readTextFile, writeTextFile } from "herdr";
 import * as fs from "fs/promises";
 import { gh, repoName } from "./pr.js";
-import { git } from "./git.js";
+import { git, readGit } from "./git.js";
 
 const dir = () => `${appHome()}/data/tourist/reviewed`.replace(/\\/g, "/");
 
@@ -59,13 +59,13 @@ export async function haveCommit(root, on, oid) {
  * base branch also changes other files). `{ files, commits }`; commits leave out the base's.
  */
 export async function changesSince(root, on, pr, oid) {
-  const run = args => git(args, { cwd: root, on });
+  const run = args => readGit(args, { cwd: root, on });
   const [files, commits] = await Promise.all([
-    run(["diff", "--name-only", "--no-renames", oid, pr.headOid, "--", ...pr.files]),
-    run(["log", "--no-merges", "--format=%s", `${oid}..${pr.headOid}`, "--not", `refs/remotes/origin/${pr.base}`]),
+    run(["diff", "--name-only", "-z", "--no-renames", oid, pr.headOid, "--", ...pr.files]),
+    run(["log", "--no-merges", "--format=%s", `${oid}..${pr.headOid}`, "--not", pr.baseOid]),
   ]);
   return {
-    files: String(files ?? "").split(/\r?\n/).filter(Boolean),
+    files: files.split("\0").filter(Boolean),
     commits: String(commits ?? "").split(/\r?\n/).filter(Boolean),
   };
 }

@@ -5,7 +5,7 @@
 // added DIR, icon() and the Material Icon Theme icons in the rows and the preview header.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, checking } from "herdr";
 import ICONS from "./icons.js";
 
 function location() {
@@ -57,6 +57,7 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    if (checking()) return;
     this.refresh(cx);
     cx.timer.every(10000, cx => this.refresh(cx));
   }
@@ -80,7 +81,7 @@ export default class Files extends View {
   }
 
   refresh(cx) {
-    if (this.loading) return;
+    if (this.loading || window()?.visible === false || (this.drawnIn && this.drawnIn !== focused()?.tab)) return;
     const { cwd, on } = location(), context = key();
     if (context !== this.context) {
       this.context = context; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set();
@@ -167,7 +168,8 @@ export default class Files extends View {
   }
 
   render(cx) {
-    if (key() !== this.context) this.refresh(cx);
+    this.drawnIn = focused()?.tab ?? this.drawnIn;
+    if (!checking() && key() !== this.context) this.refresh(cx);
     const t = theme(), dark = Boolean(settings().dark);
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)

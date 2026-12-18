@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, hc, settings, theme, checking, shared, layout, window as app } from "herdr";
+import { agents, hc, settings, theme, checking, shared, layout, focused, window as app } from "herdr";
 
 const POLL_MS = 3000;
 
@@ -273,7 +273,7 @@ export default class AgentRadio extends View {
   }
 
   poll(cx) {
-    if (this.polling || app()?.visible === false || hasSharedRadio()) return;
+    if (this.polling || app()?.visible === false || (this.drawnIn && this.drawnIn !== focused()?.tab) || hasSharedRadio()) return;
     this.polling = true;
     cx.spawn(async (cx) => {
       try {
@@ -354,6 +354,7 @@ export default class AgentRadio extends View {
   }
 
   render() {
+    this.drawnIn = focused()?.tab ?? this.drawnIn;
     const t = theme();
     const mono = settings().font_family ?? "JetBrains Mono";
     const item = (hasSharedRadio() && shared("radio.feed")?.current) || this.current;

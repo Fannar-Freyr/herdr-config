@@ -61,17 +61,32 @@ const repoName = (common) => {
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
-// Places looked at together (two git runs each). All at once, a few hundred spaces
+// Places looked at together. All at once, a few hundred spaces
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
 const AT_ONCE = 6;
 
-// Both runs, finished: a place isn't done while one of its runs still holds a slot.
-async function both(a, b) {
-  const done = await Promise.allSettled([a, b]);
-  const failed = done.find((d) => d.status === "rejected");
-  if (failed) throw failed.reason;
-  return done.map((d) => d.value);
+// One core execution. Keep Git's final newline separate from any in the paths.
+const REFS = String.raw`
+git rev-parse --path-format=absolute --show-toplevel || exit 1
+printf '\0'
+git rev-parse --path-format=absolute --git-common-dir || exit 1
+printf '\0'
+git symbolic-ref -q HEAD
+printf '\0'
+git rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null || :
+`;
+
+async function readRefs(cwd, on) {
+  if (on || settings()?.wsl || window()?.platform !== "windows") return exec("sh", ["-c", REFS], { cwd, on });
+  // Native Windows Git does not require sh on PATH.
+  const git = (...args) => exec("git", args, { cwd, on });
+  const paths = await Promise.all(["--show-toplevel", "--git-common-dir"].map(arg =>
+    git("rev-parse", "--path-format=absolute", arg)));
+  const failed = paths.find(r => r.code !== 0);
+  if (failed) return failed;
+  const refs = await Promise.all([git("symbolic-ref", "-q", "HEAD"), git("rev-list", "--left-right", "--count", "HEAD...@{upstream}")]);
+  return { code: 0, stdout: [...paths, ...refs].map(r => r.code === 0 ? r.stdout : "").join("\0") };
 }
 
 // What a stored color name looks like on an avatar (the same in every mod
@@ -381,29 +396,21 @@ export default class Spaces extends View {
     this.checked[key] = Date.now();
     this.unsure.delete(key);
     try {
-      // Ref-only reads avoid scanning the worktree or waking its index watch.
-      // Two reads: a folder name may itself contain a newline.
-      const [r, common] = await both(
-        exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-      );
-      if (r.code !== 0 || common.code !== 0) {
+      const r = await readRefs(cwd, on);
+      if (r.code !== 0) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
+        if (!/not a git repository/i.test(r.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts] = await both(
-        exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
-      );
+      const [top, repo, branch, counts] = r.stdout.split("\0").map(s => s.replace(/\n$/, ""));
+      if (!top || !repo || counts === undefined) throw new Error("Incomplete git response");
       const name = repoName(repo);
-      const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), on, top, linked: repo !== `${top}/.git` };
+      const [ahead, behind] = counts ? counts.trim().split(/\s+/).map(Number) : [0, 0];
+      const info = { name, branch: branch.replace(/^refs\/heads\//, "") || "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), on, top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {

@@ -150,6 +150,7 @@ export default class FileEditor extends View {
       return;
     }
     this.tab = props()?.tab ?? null;
+    this.floating = !!(props()?.window || props()?.overlay);
     this.editor = `${Date.now()}-${Math.random()}`;
     this.docs = []; // the open files: each side's are its strip, in this order (see load())
     this.sides = [this.newSide()]; // one, or two: left and right, or one above the other
@@ -183,7 +184,10 @@ export default class FileEditor extends View {
   // app. Only the timer waits: a save, a request and a tab shown look by themselves.
   // `app` is Herdr's `window()`, null in a check.
   poll(cx) {
-    if (app()?.active === false) { this.away = true; return; }
+    if (app()?.active === false || (!this.floating && this.drawnIn && this.drawnIn !== focused()?.tab)) {
+      this.away = true;
+      return;
+    }
     const now = Date.now();
     if (!this.away && now - (this.lookedAt ?? 0) < LOOK_EVERY) return;
     this.away = false; this.lookedAt = now;
@@ -2083,6 +2087,7 @@ export default class FileEditor extends View {
 
   render(cx) {
     if (this.menu) return this.renderTabMenu();
+    if (!this.floating) this.drawnIn = focused()?.tab ?? this.drawnIn;
     fieldKeys.watch(MOD, cx);
     this.requests(cx);
     this.arrived(cx);

@@ -9,6 +9,7 @@ import { paneHeader, paneBar, tag } from "../kit/pane.js";
 import { diffView, diffMetrics } from "./diff.js";
 import { checkCounts } from "../checks.js";
 import { openUrl } from "../code.js";
+import { PAGE_SIZE } from "../diff.js";
 
 /** `v` is the Tourist view: its state is read here and its methods run on clicks. */
 // LOCAL: the Quick summary's ticket fit, as the agent judged it (`fit.status`): [label, circle color or null].
@@ -48,12 +49,15 @@ export function tourView(v, t) {
   const badge = checksBadge(v, t);
   if (badge) header.child(badge);
   header.child(v.shortcuts.button(t));
+  const paged = v.allRows?.length > PAGE_SIZE;
+  const canPage = !v.commenting && !v.threadReply;
+  const location = paged ? "paged diff" : other || plan.quick ? "whole diff" : `lines ${s.start}–${s.end}`;
   const fileLine = h_flex().id("file").px(14).py(6).gap(8).items_center().cursor_pointer()
     .hover(st => st.bg(t.hover)).on_click(() => v.openInEditor())
     .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.accent).font_family(settings().font_family).child(file))
     .child(div().flex_shrink_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(v.pr
-      ? `${other || plan.quick ? "whole diff" : `lines ${s.start}–${s.end}`}  ·  click a line to comment, shift-click to extend${v.comments.length ? ` (${v.comments.length} saved)` : ""}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens the PR` : ""}`
-      : `${plan.quick ? "whole diff" : `lines ${s.start}–${s.end}`}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens` : ""}`));
+      ? `${location}  ·  click a line to comment, shift-click to extend${v.comments.length ? ` (${v.comments.length} saved)` : ""}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens the PR` : ""}`
+      : `${location}${v.keyOf("open", "o") ? `  ·  ${v.keyOf("open", "o")} opens` : ""}`));
   // On PR tours each diff line takes a comment. A re-review's removed lines are from the old
   // commit, so comments and threads on the base's side don't belong on them.
   const newSide = list => v.pr?.sinceOid ? list.filter(c => c.side !== "old") : list;
@@ -69,7 +73,7 @@ export function tourView(v, t) {
   const code = div().id("tour-code").flex_1().min_h(0).mx(14).mb(4).rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
     // The scroll keys need to know how many rows fit, to ask for the row just under the pane.
     .on_size_change(size => { v.codeFits = Math.max(1, Math.floor((size.height / (settings().zoom || 1) - 8) / diffMetrics().rowH)); })
-    .child(v.diff ? diffView(other ? `diff-file-${other}` : `diff-${v.idx}`, v.diff, t, comments,
+    .child(v.diff ? diffView(`${other ? `diff-file-${other}` : `diff-${v.idx}`}-${v.pageStart}`, v.diff, t, comments,
         { ...(v.diffMarks ?? { stops: [], stopRows: null }), linkRows: v.linkRows, onStop: (i, cx) => v.show(i, cx) },
         v.scrollReq ?? { handle: v.diffScroll, step: 0 })
       : div().p(10).text_size(12).text_color(t.dim).child(v.codeError ?? "Loading…"));
@@ -93,7 +97,7 @@ export function tourView(v, t) {
     .when((plan.quick || (!other && v.idx === 0)) && Boolean(plan.jira), el => el.child(jiraCard(plan.jira, t)))
     .when((plan.quick || (!other && v.idx === 0)) && Boolean(plan.summary), el => el.child(v_flex().p(10).gap(4).rounded(8).bg(t.raised)
       .child(div().text_size(11.5).font_semibold().text_color(t.accent).child(plan.quick ? "Summary" : "Tour summary"))
-      .when(Boolean(fitLook(plan.fit, t)), el => el.child(fitLine(plan.fit, t)))
+      .when(!plan.outdated && Boolean(fitLook(plan.fit, t)), el => el.child(fitLine(plan.fit, t)))
       .child(md(v, "summary", String(plan.summary)))
       .when(Boolean(plan.made), el => el.child(div().pt(2).text_size(11).text_color(t.dim)
         .child(`Made in ${plan.made.seconds} s${plan.made.steps?.length ? ` (${plan.made.steps.map(([n, t]) => `${n} ${t} s`).join(", ")})` : ""}${plan.made.credits != null ? ` · ${plan.made.credits.toFixed(2)} AI credits` : ""}${plan.savedAt ? " · saved" : ""}`)))))
@@ -137,7 +141,12 @@ export function tourView(v, t) {
     .child(button(t, "restart", "Close", "q", true, () => v.closePane()));
   // Code and explanation sit in a resizable group: drag the line between them.
   // The group remembers each layout's sizes under its id.
-  const codeSide = v_flex().size_full().min_h(0).min_w(0).overflow_hidden().child(fileLine).child(code);
+  const codeSide = v_flex().size_full().min_h(0).min_w(0).overflow_hidden().child(fileLine)
+    .when(paged, el => el.child(h_flex().px(14).pb(6).gap(8).items_center().justify_center()
+      .child(button(t, "prev-page", "Previous", "", canPage && v.pageStart > 0, (_e, cx) => v.pageAt(v.pageStart - PAGE_SIZE, cx)))
+      .child(div().text_size(11.5).text_color(t.muted).child(`${v.pageStart + 1}–${v.pageStart + v.diff.length} of ${v.allRows.length} rows`))
+      .child(button(t, "next-page", "Next", "", canPage && v.pageStart + PAGE_SIZE < v.allRows.length, (_e, cx) => v.pageAt(v.pageStart + PAGE_SIZE, cx)))))
+    .child(code);
   const textSide = v_flex().size_full().min_h(0).child(explain).when(v.asking, el => el.child(ask));
   // A group keeps the first size it sees and then whatever the user drags to. Split starts with the
   // code at 70% of the pane (the pane is wide by then: its width is what picks split). Stacked starts
@@ -152,6 +161,12 @@ export function tourView(v, t) {
       .child(resizable_panel().size(360).size_range(80).child(codeSide))
       .child(resizable_panel().size_range(80).child(textSide));
   return v_flex().flex_1().min_h(0).child(header)
+    .when(Boolean(plan.outdated || plan.fitError), el => el.child(h_flex().px(14).py(5).gap(10).items_center().bg(t.raised)
+      .child(div().flex_1().text_color(t.ansi3).child(plan.outdated ? "This summary and its notes predate the pushed fix." : `Ticket fit unavailable: ${plan.fitError}`))
+      .child(button(t, "regenerate", "Regenerate", v.keyOf("replan", "r"), !v.busy, (_e, cx) => { v.replan(cx); cx.notify(); }))))
+    .when(Boolean(v.threadsError), el => el.child(h_flex().px(14).py(5).gap(10).items_center()
+      .child(div().flex_1().text_color(t.ansi3).child("Review threads may be incomplete."))
+      .child(button(t, "retry-threads", "Retry", "", !v.threadsLoading, (_e, cx) => { v.loadThreads(cx); cx.notify(); }))))
     .child(v.pr
       // The file list and the tour sit in a resizable group: drag the line between them. The
       // list's panel is hidden rather than removed when b hides it, so its width is kept.
@@ -202,7 +217,7 @@ function fileList(v, t) {
   const rail = v_flex().id("files").size_full().overflow_y_scrollbar().py(6)
     .border_r_1().border_color(t.border);
   const g = v.files;
-  if (!g) return rail.child(div().px(12).py(4).text_size(11.5).text_color(t.dim).child("Loading files…"));
+  if (!g) return rail.child(div().px(12).py(4).text_size(11.5).text_color(v.filesError ? t.ansi1 : t.dim).child(v.filesError ?? "Loading files…"));
   const current = v.currentFile(), mono = settings().font_family;
   const all = [...g.tour, ...g.also, ...g.side], seen = all.filter(f => v.isViewed(f.file)).length;
   const notes = new Map();

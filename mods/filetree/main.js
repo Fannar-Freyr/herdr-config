@@ -166,6 +166,27 @@ const winExe = (name) => !settings()?.wsl ? name
   : name === "powershell.exe" ? "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe" : `/mnt/c/Windows/${name}`;
 const psQuote = (s) => "'" + s.replaceAll("'", "''") + "'";
 
+// Keep directory enumeration and stat calls in the distro. One response per batch,
+// with null for a folder that disappeared or became inaccessible.
+const LIST_DIRS = String.raw`
+import json, os, sys
+limit = int(sys.argv[1])
+def listing(path):
+    rows = []
+    try:
+        with os.scandir(path or ".") as files:
+            for f in files:
+                if f.name == ".git": continue
+                try:
+                    st = f.stat(follow_symlinks=False)
+                    rows.append([f.name, f.is_dir(follow_symlinks=False), f.is_symlink(), st.st_size, st.st_mtime_ns // 1_000_000])
+                except OSError: continue
+                if len(rows) > limit: break
+    except OSError: return None
+    return rows
+print(json.dumps([listing(p) for p in sys.argv[2:]], separators=(",", ":")))
+`;
+
 async function listDir(path, on) {
   if (windows(on)) {
     const r = await exec("powershell.exe", ["-NoProfile", "-Command", `& { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First ${PER_FOLDER + 1} | ForEach-Object { $rp = [bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint); @{ name=$_.Name; dir=($_.PSIsContainer -and -not $rp); link=$rp; size=$(if ($_.PSIsContainer) {0} else {$_.Length}); mtime=[DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeMilliseconds() } }) | ConvertTo-Json -Compress } ${psQuote(path)}`]);
@@ -349,6 +370,8 @@ export default class FileTree extends View {
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch {}
     this.showHidden = prefs.showHidden ?? true;
+    this.compactFolders = prefs.compactFolders ?? true;
+    this.agentOnly = false;
     this.showSize = this.compact ? false : (prefs.showSize ?? null);
     this.follow = true; this.pinned = null;
     this.view = this.compact ? "tree" : (VIEWS.some(([v]) => v === prefs.view) ? prefs.view : "tree");
@@ -387,14 +410,15 @@ export default class FileTree extends View {
   }
 
   savePrefs() {
-    try { localStorage.setItem("prefs", JSON.stringify({ showHidden: this.showHidden, showSize: this.showSize, view: this.view })); } catch {}
+    try { localStorage.setItem("prefs", JSON.stringify({ showHidden: this.showHidden, showSize: this.showSize, compactFolders: this.compactFolders, view: this.view })); } catch {}
   }
 
   setView(view, cx) {
     if (view === this.view) return;
     this.view = view;
+    if (view === "tree") this.agentOnly = false;
     this.savePrefs();
-    this.hits = null; this.searchSeq++;
+    this.cancelSearch();
     if (view === "tree" && this.query.trim()) this.search(this.query, cx);
     this.scrollTo = this.cursor || null;
     cx.notify();
@@ -408,13 +432,22 @@ export default class FileTree extends View {
   }
 
   reset(root, on) {
-    if (this.ctx?.root) this.saved.set(this.ctx.key, { folders: this.folders, cursor: this.cursor, entries: this.entries, git: this.git });
+    if (this.ctx?.root) {
+      this.saved.delete(this.ctx.key);
+      this.saved.set(this.ctx.key, { folders: this.folders, cursor: this.cursor, entries: this.entries, git: this.git });
+      if (this.saved.size > 40) this.saved.delete(this.saved.keys().next().value);
+    }
     const key = JSON.stringify([root, on]), s = this.saved.get(key);
     this.ctx = { key, root, on }; this.root = root; this.on = on;
+    this.dirtyFolders = new Set(); this.fullRefresh = true; this.lastFull = 0;
+    this.gitChangedAt = 0;
     this.entries = s?.entries ? new Map(s.entries) : new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
-    this.cursor = s?.cursor ?? ""; this.git = s?.git ?? emptyGit(); this.index = null; this.hits = null;
+    this.cursor = s?.cursor ?? ""; this.git = s?.git ?? emptyGit(); this.index = null;
+    this.indexTask = null; this.indexDirty = false;
+    this.cancelSearch();
     this.sizes = new Map(); this.sizing = new Set(); this.error = null; this.limited = false;
     this.watching?.cancel?.(); this.watching = null;
+    this.liveWatch = false;
     this.loading = false; this.again = false; this.watched = null; this.stale = false; this.scrollTo = this.cursor || null;
     if (this.query) { this.query = ""; this.input?.set_value(""); }
     this.closePreview();
@@ -433,28 +466,67 @@ export default class FileTree extends View {
     if (!this.root) return;
     if (this.loading) { this.again = true; return; }
     const ctx = this.ctx;
-    this.loading = true; this.limited = false;
+    if (this.indexDirty && this.view === "tree" && this.query.trim()) this.search(this.query, cx);
+    const full = this.fullRefresh || Date.now() - this.lastFull >= (this.on ? THERE_EVERY : HERE_EVERY);
+    const paths = full ? ["", ...this.folders] : [...this.dirtyFolders].filter(p => !p || this.folders.has(p));
+    this.dirtyFolders.clear();
+    this.fullRefresh = false;
+    this.loading = true;
+    if (full) this.limited = false;
     const began = Date.now();
     cx.spawn(async (cx) => {
       try {
-        await Promise.all(["", ...this.folders].map(async (path) => {
-          try { await this.loadFolder(path, ctx); }
-          catch (e) { if (!path) throw e; if (this.current(ctx)) { this.folders.delete(path); this.entries.delete(path); } }
-        }));
+        await this.loadFolders(paths, ctx);
         if (!this.current(ctx)) return;
         this.error = null;
         this.watch(cx);
-        cx.notify();
-        await this.readGit(ctx);
-      } catch (e) { if (this.current(ctx)) this.error = String(e?.message ?? e); }
+        if (full && !this.lastFull) cx.notify();
+        await this.readGit(ctx, full);
+      } catch (e) {
+        if (this.current(ctx)) { this.error = String(e?.message ?? e); this.fullRefresh = true; }
+      }
       finally {
         if (this.current(ctx)) {
           this.loading = false; this.last = Date.now(); this.cost = this.last - began;
+          if (full) this.lastFull = this.last;
           if (this.again) { this.again = false; this.refresh(cx); }
+          cx.notify();
         }
-        cx.notify();
       }
     });
+  }
+
+  async loadFolders(paths, ctx) {
+    const remove = path => { this.folders.delete(path); this.entries.delete(path); };
+    if (!ctx.on && settings()?.wsl && paths.length > 1) {
+      for (let i = 0; i < paths.length; i += 64) {
+        const batch = paths.slice(i, i + 64);
+        const r = await exec("python3", ["-c", LIST_DIRS, String(PER_FOLDER), ...batch], { cwd: ctx.root }).catch(() => null);
+        if (!this.current(ctx)) return;
+        let lists;
+        if (r?.code === 0) {
+          try { lists = JSON.parse(r.stdout); } catch {}
+        }
+        if (!Array.isArray(lists) || lists.length !== batch.length) { paths = paths.slice(i); break; }
+        batch.forEach((path, j) => {
+          if (path && !this.folders.has(path)) return;
+          const rows = lists[j];
+          if (!rows) {
+            if (!path) throw new Error("Cannot open this folder");
+            remove(path);
+            return;
+          }
+          if (rows.length > PER_FOLDER) this.limited = true;
+          this.entries.set(path, sortEntries(rows.slice(0, PER_FOLDER).map(([name, dir, link, size, mtime]) =>
+            ({ name, dir, link, size, mtime }))));
+        });
+        if (i + batch.length === paths.length) return;
+      }
+    }
+    await Promise.all(paths.map(async path => {
+      try { await this.loadFolder(path, ctx); }
+      catch (e) { if (!path) throw e; if (this.current(ctx)) remove(path); }
+    }));
   }
 
   async loadFolder(path, ctx) {
@@ -468,27 +540,61 @@ export default class FileTree extends View {
     if (!paths.length || git.ignored.size >= 5000) return;
     for (let i = 0; i < paths.length && git.ignored.size < 5000; i += 300) {
       if (!this.current(ctx)) return;
-      const r = await exec("git", [...READ, "check-ignore", "-z", "--", ...paths.slice(i, i + 300)], { cwd: ctx.root, on: ctx.on }).catch(() => null);
-      if (r?.code === 0) for (const rel of r.stdout.split("\0")) if (rel && git.ignored.size < 5000) git.ignored.add(rel);
+      const batch = paths.slice(i, i + 300), opts = { cwd: ctx.root, on: ctx.on };
+      const win = windows(ctx.on);
+      const r = await (win
+        ? exec("git", [...READ, "-c", "core.quotePath=false", "check-ignore", "--", ...batch], opts)
+        : exec("sh", ["-c", String.raw`printf '%s\0' "$@" | git --no-optional-locks -c core.fsmonitor=false check-ignore --stdin -z`, NAME, ...batch], opts)
+      ).catch(() => null);
+      if (r?.code !== 0 && r?.code !== 1) continue;
+      for (const path of batch) git.checked.add(path);
+      if (r.code === 0) for (const rel of r.stdout.split(win ? /\r?\n/ : "\0")) if (rel && git.ignored.size < 5000) git.ignored.add(rel);
     }
   }
 
-  async readGit(ctx) {
+  async readGit(ctx, full) {
     const g = (args) => exec("git", [...READ, ...args], { cwd: ctx.root, on: ctx.on });
     const git = emptyGit();
-    const top = await g(["rev-parse", "--show-toplevel", "--show-prefix"]).catch(() => null);
-    if (top?.code === 0) {
-      const [dir, prefix = ""] = top.stdout.split("\n");
-      git.top = dir.trim(); git.prefix = prefix.trim();
+    const panel = shared("git-panel.branch");
+    const age = Date.now() - panel?.at;
+    const same = panel?.root === ctx.root && panel.on === (ctx.on ?? null) &&
+      age >= 0 && age < (ctx.on ? THERE_EVERY : HERE_EVERY) && panel.at > this.gitChangedAt;
+    if (same) git.top = panel.root;
+    else {
+      const top = await g(["rev-parse", "--show-toplevel", "--show-prefix"]).catch(() => null);
+      if (!top && this.current(ctx)) return;
+      if (top?.code === 0) {
+        const [dir, prefix = ""] = top.stdout.split("\n");
+        git.top = dir.trim(); git.prefix = prefix.trim();
+      }
+    }
+    if (!this.current(ctx)) return;
+    if (git.top) {
       const loaded = [];
-      for (const [folder, list] of this.entries) for (const e of list) loaded.push(folder ? `${folder}/${e.name}` : e.name);
-      const [status, numstat] = await Promise.all([
-        g(["status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=normal", "--", "."]),
-        g(["diff", "HEAD", "--numstat", "-z", "--no-renames", "--", "."]).catch(() => null),
-        this.checkIgnored(ctx, git, loaded),
-      ]);
-      if (status.code === 0) parseStatus(status.stdout, git);
-      if (numstat?.code === 0) parseNumstat(numstat.stdout, git);
+      const reuse = !full && this.git.top === git.top;
+      git.checked = new Set();
+      for (const [folder, list] of this.entries) for (const e of list) {
+        const rel = folder ? `${folder}/${e.name}` : e.name;
+        if (!reuse || !this.git.checked?.has(rel)) loaded.push(rel);
+        else {
+          git.checked.add(rel);
+          if (this.git.ignored.has(rel)) git.ignored.add(rel);
+        }
+      }
+      // Only a clean checkout has identical staged, unstaged and HEAD diffs.
+      if (same && panel.clean) {
+        git.branch = { head: panel.branch ?? "detached", upstream: panel.upstream ?? "", ahead: panel.ahead, behind: panel.behind };
+        await this.checkIgnored(ctx, git, loaded);
+      } else {
+        const [status, numstat] = await Promise.all([
+          g(["status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=normal", "--", "."]),
+          g(["diff", "HEAD", "--numstat", "-z", "--no-renames", "--", "."]).catch(() => null),
+          this.checkIgnored(ctx, git, loaded),
+        ]);
+        if (status.code !== 0) return;
+        parseStatus(status.stdout, git);
+        if (numstat?.code === 0) parseNumstat(numstat.stdout, git);
+      }
     }
     if (this.current(ctx)) this.git = git;
   }
@@ -500,14 +606,22 @@ export default class FileTree extends View {
     cx.spawn(async (cx) => {
       try {
         while (this.current(ctx)) {
-          this.watching = inDistro(root, this.on) ? distroWatch(root) : watchFolder(root);
+          this.watching = inDistro(root, this.on) ? distroWatch(root, cx, paths => {
+            if (!this.current(ctx) || this.closed) return;
+            this.liveWatch = true;
+            this.changed(paths, cx);
+          }) : watchFolder(root);
           const paths = await this.watching;
-          if (!this.current(ctx)) return;
-          this.changed(paths, cx);
+          if (!this.current(ctx) || this.closed) return;
+          this.liveWatch = false;
+          if (paths?.length) this.changed(paths, cx);
         }
       } catch (e) {
         // Too big to watch in the distro: left to the timer.
-        if (this.current(ctx) && !/too many folders/.test(String(e))) this.watched = null;
+        if (this.current(ctx)) {
+          this.liveWatch = false;
+          if (!/too many folders/.test(String(e))) this.watched = null;
+        }
       }
     });
   }
@@ -516,32 +630,59 @@ export default class FileTree extends View {
   // while Herdr isn't active/visible or while this panel is hidden; the first tick back reads at once.
   poll(cx) {
     if (window()?.visible === false || window()?.active === false || !this.shows()) { this.away = true; return; }
-    if (this.away) { this.away = false; this.stale = true; }
+    if (this.away) { this.away = false; this.gitChangedAt = Date.now(); this.stale = this.fullRefresh = true; }
+    const change = shared("git-panel.index-changed");
+    if (change?.at > this.gitChangedAt && change.root === (this.git.top || this.root) && (change.on ?? null) === (this.on ?? null)) {
+      this.gitChangedAt = change.at;
+      this.stale = true;
+      if (change.op && !["stage", "unstage", "push", "tag-push", "fetch"].includes(change.op)) this.fullRefresh = true;
+    }
     const now = Date.now();
     if (now - (this.last ?? 0) < (this.cost ?? 0) * 4) return;
-    if (this.stale || now - (this.last ?? 0) > (this.on ? THERE_EVERY : HERE_EVERY)) { this.stale = false; this.refresh(cx); }
+    if (!this.loading && (this.stale || now - this.lastFull > (this.on ? THERE_EVERY : HERE_EVERY))) {
+      this.stale = false;
+      this.refresh(cx);
+    }
   }
 
   changed(paths, cx) {
     const now = Date.now();
+    this.gitChangedAt = now;
     this.recent = this.recent.filter((r) => now - r.at < 15000);
     this.recent.push({ at: now, paths });
     let structural = false;
     for (const abs of paths) {
       const rel = relTo(this.root, abs);
+      if (!rel || rel === ".git" || rel.startsWith(".git/") || baseOf(rel) === ".gitignore") this.fullRefresh = true;
       if (rel === null || rel === ".git" || rel.startsWith(".git/")) continue;
+      this.dirtyFolders.add(dirOf(rel));
+      if (this.folders.has(rel)) this.fullRefresh = true;
+      this.git.checked?.delete(rel);
       structural = true;
       for (const d of [...ancestors(rel), ""]) this.sizes.delete(d);
     }
-    if (structural && !this.query) this.index = null;
+    if (structural) this.indexDirty = true;
     this.stale = true;
   }
 
   toggle(path, cx) {
     if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) { this.folders.delete(folder); this.entries.delete(folder); }
-    } else this.open([path], cx);
+    } else this.expand(path, cx);
     cx.notify();
+  }
+
+  expand(path, cx, depth = 0) {
+    this.open([path], cx, (cx) => {
+      if (!this.compactFolders || depth >= 32 || !this.folders.has(path)) return;
+      if (this.entries.get(dirOf(path))?.find((e) => e.name === baseOf(path))?.link) return;
+      const list = this.entries.get(path);
+      const child = list?.length === 1 && list[0];
+      if (!child?.dir || child.link || (!this.showHidden && child.name.startsWith("."))) return;
+      const next = `${path}/${child.name}`;
+      if (this.cursor === path) this.cursor = next;
+      if (!this.folders.has(next)) this.expand(next, cx, depth + 1);
+    });
   }
 
   // Opens folders (and their parents) and loads what they hold.
@@ -549,19 +690,14 @@ export default class FileTree extends View {
     const ctx = this.ctx, todo = [];
     for (const p of paths) for (const d of [...ancestors(p).reverse(), p]) if (d && !this.folders.has(d)) { this.folders.add(d); todo.push(d); }
     cx.spawn(async (cx) => {
-      const added = [];
-      await Promise.all(todo.map(async (d) => {
-        if (!this.current(ctx) || this.entries.has(d) || this.pending.has(d)) return;
-        this.pending.add(d);
-        try {
-          await this.loadFolder(d, ctx);
-          for (const e of this.entries.get(d) ?? []) added.push(`${d}/${e.name}`);
-        }
-        catch { if (this.current(ctx)) this.folders.delete(d); }
-        finally { this.pending.delete(d); }
-      }));
+      const added = [], pending = this.pending;
+      const paths = todo.filter(d => !this.entries.has(d) && !pending.has(d));
+      for (const d of paths) pending.add(d);
+      try { await this.loadFolders(paths, ctx); }
+      finally { for (const d of paths) pending.delete(d); }
       if (!this.current(ctx)) return;
-      then?.();
+      for (const d of paths) for (const e of this.entries.get(d) ?? []) added.push(`${d}/${e.name}`);
+      then?.(cx);
       cx.notify();
       if (added.length && this.git.top) {
         await this.checkIgnored(ctx, this.git, added);
@@ -573,33 +709,60 @@ export default class FileTree extends View {
   collapseAll(cx) { this.folders = new Set(); for (const k of [...this.entries.keys()]) if (k) this.entries.delete(k); cx.notify(); }
 
   // ── search ───────────────────────────────────────────────────────────────────────────
+  cancelSearch() {
+    this.searchSeq++;
+    this.searching = false;
+    this.hits = null;
+  }
+
+  async searchIndex(ctx) {
+    if (!this.indexDirty && !this.indexTask && this.index) return this.index;
+    if (!this.indexTask || this.indexDirty) {
+      this.indexDirty = false;
+      this.indexTask = buildIndex(ctx.root, ctx.on);
+    }
+    const task = this.indexTask;
+    try {
+      const index = await task;
+      if (task === this.indexTask) this.index = index;
+      return index;
+    } catch (e) {
+      if (task === this.indexTask) this.index = null;
+      throw e;
+    } finally {
+      if (task === this.indexTask) this.indexTask = null;
+    }
+  }
+
   search(query, cx) {
+    const previous = query === this.query ? this.cursor : null;
     this.query = query;
     const q = query.trim().toLowerCase();
     // Recent filters its own short list in rows(); only the tree searches disk.
-    if (!q || this.view !== "tree") { this.hits = null; cx.notify(); return; }
+    if (!q || this.view !== "tree") { this.cancelSearch(); cx.notify(); return; }
     const seq = ++this.searchSeq, ctx = this.ctx;
     this.searching = true;
     cx.spawn(async (cx) => {
+      if (seq !== this.searchSeq) return;
       try {
-        if (!this.index) {
-          const index = await buildIndex(ctx.root, ctx.on);
-          if (!this.current(ctx)) return;
-          this.index = index;
-        }
-        if (seq !== this.searchSeq) return;
-        const matches = this.index.all.filter((rel) => rel.toLowerCase().includes(q) && (this.showHidden || !rel.split("/").some((s) => s.startsWith("."))));
+        const index = await this.searchIndex(ctx);
+        if (seq !== this.searchSeq || !this.current(ctx)) return;
+        const matches = index.all.filter((rel) => rel.toLowerCase().includes(q) && (this.showHidden || !rel.split("/").some((s) => s.startsWith("."))));
         const named = matches.filter((rel) => baseOf(rel).toLowerCase().includes(q));
         this.hits = [...new Set([...named, ...matches])].slice(0, FIND_LIMIT);
-        this.cursor = this.hits[0] ?? "";
+        this.cursor = this.hits.includes(previous) ? previous : this.hits[0] ?? "";
         this.scrollTo = this.cursor;
-      } catch (e) { if (seq === this.searchSeq) this.hits = []; this.error = String(e?.message ?? e); }
-      finally { if (seq === this.searchSeq) this.searching = false; cx.notify(); }
+      } catch (e) {
+        if (seq !== this.searchSeq) return;
+        this.hits = []; this.error = String(e?.message ?? e);
+      } finally {
+        if (seq === this.searchSeq) { this.searching = false; cx.notify(); }
+      }
     });
   }
 
   clearSearch(cx) {
-    this.query = ""; this.hits = null; this.searchSeq++;
+    this.query = ""; this.cancelSearch();
     this.input.set_value("");
     cx.notify();
   }
@@ -637,8 +800,15 @@ export default class FileTree extends View {
     const walk = (prefix, depth) => {
       for (const e of this.entries.get(prefix) ?? []) {
         if (!this.showHidden && e.name.startsWith(".")) continue;
-        const rel = prefix ? `${prefix}/${e.name}` : e.name, open = e.dir && this.folders.has(rel);
-        out.push({ rel, e, depth, open });
+        let rel = prefix ? `${prefix}/${e.name}` : e.name, entry = e;
+        while (this.compactFolders && entry.dir && !entry.link && this.folders.has(rel)) {
+          const list = this.entries.get(rel);
+          if (list?.length !== 1 || !list[0].dir || list[0].link || (!this.showHidden && list[0].name.startsWith("."))) break;
+          entry = list[0];
+          rel += `/${entry.name}`;
+        }
+        const open = entry.dir && this.folders.has(rel);
+        out.push({ rel, e: entry, depth, open, parent: prefix, label: rel.slice(prefix ? prefix.length + 1 : 0) });
         if (open && depth < 40) walk(rel, depth + 1);
       }
     };
@@ -646,11 +816,21 @@ export default class FileTree extends View {
     return out;
   }
 
-  // Recent: what Claude read, wrote or committed here, newest first, one row per file.
+  focusedSession() {
+    if (this.on) return null;
+    const f = focused();
+    const agent = agents().find((a) => a.address === f?.terminal || (!f?.terminal && a.focused));
+    return agent?.app === "copilot" ? shared("filetree.sessions")?.[agent.address] : null;
+  }
+
+  // Filter before deduplication: another session may have touched the same file later.
   recentRows(q) {
     const seen = new Set(), out = [];
+    const session = this.agentOnly && this.focusedSession();
+    if (this.agentOnly && !session) return out;
     for (let i = this.history.length - 1; i >= 0; i--) {
       const h = this.history[i], rel = relTo(this.root, h.abs);
+      if (session && h.session !== session) continue;
       if (!rel || seen.has(rel) || (q && !rel.toLowerCase().includes(q))) continue;
       seen.add(rel);
       const e = this.entries.get(dirOf(rel))?.find((x) => x.name === baseOf(rel)) ?? { name: baseOf(rel), dir: false, size: null, mtime: 0 };
@@ -674,36 +854,30 @@ export default class FileTree extends View {
   // In WSL mode the bridge writes to the distro's $HOME (drop HERDR_FILETREE_DIR from the hook).
   watchActivity(cx) {
     cx.spawn(async (cx) => {
-      let base = home();
       if (settings()?.wsl) {
-        const r = await exec("sh", ["-c", 'printf %s "$HOME"']).catch(() => null);
-        if (r?.code === 0 && r.stdout.trim()) base = r.stdout.trim();
-      }
-      if (this.closed) return;
-      const dir = `${base}/.local/state/herdr-filetree`;
-      try { await exec("mkdir", ["-p", dir]); } catch {}
-      if (this.closed) return;
-      const file = `${dir}/activity.jsonl`;
-      // In WSL mode watchFolder never fires for changes inside the distro; poll only while shown
-      // and parse only newly appended bytes instead of reparsing the entire file.
-      if (settings()?.wsl) {
-        let offset = 0;
-        let missing = false;
+        let cursor = {};
         while (!this.closed) {
-          const shown = window()?.visible !== false && this.shows();
-          await cx.sleep(!shown ? 1500 : missing ? 3000 : 600);
-          if (this.closed || window()?.visible === false || !this.shows()) continue;
-          const text = await readTextFile(file).catch(() => null);
-          if (text == null) { missing = true; offset = 0; continue; }
-          missing = false;
-          if (text.length === offset) continue;
-          if (text.length < offset) offset = 0;
-          const chunk = text.slice(offset);
-          offset = text.length;
-          if (chunk) await this.readActivity(file, cx, chunk);
+          if (window()?.visible === false || !this.shows()) { await cx.sleep(1500); continue; }
+          try {
+            this.activityWatch = distroWatch("--activity", cx, cursor);
+            const r = await this.activityWatch;
+            if (this.closed) return;
+            if (r?.code !== 0) throw new Error("Activity watch unavailable");
+            if (!r.stdout.trim()) continue;
+            const batch = JSON.parse(r.stdout);
+            if (window()?.visible !== false && this.shows()) {
+              await this.readActivity(null, cx, batch.text);
+              cursor = batch.cursor;
+            }
+            await cx.sleep(350);
+          } catch { await cx.sleep(10000); }
         }
         return;
       }
+      const dir = `${home()}/.local/state/herdr-filetree`;
+      try { await exec("mkdir", ["-p", dir]); } catch {}
+      if (this.closed) return;
+      const file = `${dir}/activity.jsonl`;
       try {
         while (!this.closed) {
           this.activityWatch = watchFolder(dir);
@@ -729,14 +903,14 @@ export default class FileTree extends View {
     const mode = this.config.activity, reads = mode === "reads and writes" || mode === "reads", writes = mode === "reads and writes" || mode === "writes";
     let dirty = false;
     for (const e of fresh) {
-      if (e.kind === "read" && reads) dirty = this.flash(e.paths ?? [], "purple", cx, e.paths?.length > 1 ? SEARCH_REVEAL : READ_REVEAL, false) || dirty;
-      else if (e.kind === "write" && writes) dirty = this.flash(e.paths ?? [], "orange", cx, READ_REVEAL, false) || dirty;
+      if (e.kind === "read" && reads) dirty = this.flash(e.paths ?? [], "purple", cx, e.paths?.length > 1 ? SEARCH_REVEAL : READ_REVEAL, false, e.session) || dirty;
+      else if (e.kind === "write" && writes) dirty = this.flash(e.paths ?? [], "orange", cx, READ_REVEAL, false, e.session) || dirty;
       else if (e.kind === "mention") { this.reveal(e.paths ?? [], cx); dirty = true; }
       else if (e.kind === "bash-start") this.bashStarts.set(e.id, e.at);
       else if (e.kind === "bash-end" && writes) {
         const start = this.bashStarts.get(e.id) ?? e.at - 5000;
         this.bashStarts.delete(e.id);
-        if (this.unwatched()) { this.bashWrites(start, e.at, cx); continue; }
+        if (this.unwatched()) { this.bashWrites(start, e.at, cx, e.session); continue; }
         // The folder watch reports Bash's writes a moment later; take what changed while it ran.
         cx.timer.after(1200, (cx) => {
           const paths = new Set();
@@ -744,19 +918,17 @@ export default class FileTree extends View {
             const rel = relTo(this.root, p);
             if (rel && rel !== ".git" && !rel.startsWith(".git/") && !this.isIgnored(rel)) paths.add(p);
           }
-          if (paths.size) this.flash([...paths].slice(0, 60), "orange", cx, READ_REVEAL);
+          if (paths.size) this.flash([...paths].slice(0, 60), "orange", cx, READ_REVEAL, true, e.session);
         });
       } else if (e.kind === "git") dirty = this.gitEvent(e, cx) || dirty;
     }
     if (dirty) cx.notify();
   }
 
-  // A folder inside the WSL distro: its watcher restarts after every change and can miss Bash's
-  // writes in between, so what Bash changed is asked of the disk.
-  unwatched() { return Boolean(settings()?.wsl && !this.on && this.root && !this.root.startsWith("/mnt/")); }
+  unwatched() { return inDistro(this.root, this.on) && !this.liveWatch; }
 
   // What Bash changed while it ran, from the files' modification times.
-  bashWrites(start, end, cx) {
+  bashWrites(start, end, cx, session) {
     const ctx = this.ctx, root = this.root;
     cx.spawn(async (cx) => {
       const r = await exec("find", [root, "-path", "*/.git", "-prune", "-o", "-path", "*/node_modules", "-prune", "-o",
@@ -766,7 +938,7 @@ export default class FileTree extends View {
         const rel = p && relTo(root, p);
         return rel && !this.isIgnored(rel);
       });
-      if (paths.length) this.flash(paths.slice(0, 60), "orange", cx, READ_REVEAL);
+      if (paths.length) this.flash(paths.slice(0, 60), "orange", cx, READ_REVEAL, true, session);
     });
   }
 
@@ -781,20 +953,21 @@ export default class FileTree extends View {
     if (!a) return false;
     if (e.state !== "running") {
       this.branchFlash = { tone: a.tone, at: Date.now() };
-      if (e.paths?.length) this.flash(e.paths, "green", cx, READ_REVEAL, false);
-      this.stale = true;
+      this.gitChangedAt = Date.now();
+      if (e.paths?.length) this.flash(e.paths, "green", cx, READ_REVEAL, false, e.session);
+      this.stale = this.fullRefresh = true;
       return true;
     }
     return false;
   }
 
-  flash(paths, tone, cx, limit, shouldNotify = true) {
+  flash(paths, tone, cx, limit, shouldNotify = true, session) {
     if (!paths.length) return false;
     const now = Date.now(), inside = [];
     for (const abs of paths) {
       const path = abs.replace(/\\/g, "/");
       this.flashes.set(path, { tone, at: now });
-      this.history.push({ abs: path, kind: KIND[tone] ?? "write", at: now });
+      this.history.push({ abs: path, kind: KIND[tone] ?? "write", at: now, session });
       const rel = relTo(this.root, abs);
       if (rel) inside.push(rel);
     }
@@ -869,7 +1042,10 @@ export default class FileTree extends View {
 
   // ── preview and opening ──────────────────────────────────────────────────────────────
   close() {
+    if (this.bar) { editorWindow = null; return; }
+    if (this.menu) return;
     this.closed = true;
+    this.cancelSearch();
     this.watching?.cancel?.();
     this.activityWatch?.cancel?.();
     this.closePreview();
@@ -948,8 +1124,6 @@ export default class FileTree extends View {
         .on_click(() => closeOverlay(props().overlay)).child("✕"));
   }
 
-  async close() { if (this.bar) editorWindow = null; }
-
   openMenu(rel, dir) {
     const abs = join(this.root, rel);
     openOverlay({ mod: NAME, kind: "popup", width: 210, height: dir ? 5 * 28 + 10 : 7 * 28 + 10, props: { menu: { root: this.root, rel, abs, dir, local: !this.on, owner: this.uid } } });
@@ -1016,7 +1190,10 @@ export default class FileTree extends View {
     else if (cur.flat && (k === "left" || k === "h")) return;
     else if (cur.flat && cur.e.dir && (k === "enter" || k === "space")) this.revealInTree(cur.rel, cx);
     else if ((k === "right" || k === "l") && cur.e.dir && !cur.open) this.toggle(cur.rel, cx);
-    else if (k === "left" || k === "h") { if (cur.e.dir && cur.open && !this.hits) this.toggle(cur.rel, cx); else if (dirOf(cur.rel) || cur.depth) { this.cursor = dirOf(cur.rel); this.scrollTo = this.cursor; } }
+    else if (k === "left" || k === "h") {
+      if (cur.e.dir && cur.open && !this.hits) this.toggle(cur.rel, cx);
+      else if (cur.depth) { this.cursor = cur.parent ?? dirOf(cur.rel); this.scrollTo = this.cursor; }
+    }
     else if (k === "enter") { if (this.hits) this.jump(cx); else if (cur.e.dir) this.toggle(cur.rel, cx); else this.openFile(cur.rel, cx); }
     else if (k === "space") { if (cur.e.dir) this.toggle(cur.rel, cx); else this.show(cur.rel, cx); }
     else if (k === "p" && !cur.e.dir) this.show(cur.rel, cx);
@@ -1075,7 +1252,7 @@ export default class FileTree extends View {
       .child(e.dir ? svg(ICON(`chevron-${open ? "down" : "right"}`)).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(image(fileIcon(rel, e.dir, open, settings().dark !== false)).size(16).flex_none().when(Boolean(fl?.bright), pulse))
       .child(div().flex_1().min_w(0).truncate().text_color(nameColor).when(selected, (el) => el.font_medium())
-        .when(status === "D" && !e.dir, (el) => el.line_through()).when(Boolean(fl?.bright), pulse).child(e.name + (e.link ? " ↪" : "")))
+        .when(status === "D" && !e.dir, (el) => el.line_through()).when(Boolean(fl?.bright), pulse).child((r.label ?? e.name) + (e.link ? " ↪" : "")))
       .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(meta)))
       .when(Boolean(loc?.[0]), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${loc[0]}`)))
       .when(Boolean(loc?.[1]), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${loc[1]}`)))
@@ -1150,7 +1327,7 @@ export default class FileTree extends View {
     const want = shared(`${NAME}.view`);
     if (want && want.n !== this.seenView) {
       this.seenView = want.n;
-      if (VIEWS.some(([v]) => v === want.view) && want.view !== this.view) { this.view = want.view; this.hits = null; this.closePreview(); this.savePrefs(); }
+      if (VIEWS.some(([v]) => v === want.view) && want.view !== this.view) { this.view = want.view; this.cancelSearch(); this.closePreview(); this.savePrefs(); }
     }
     const t = theme(), look = frameLook(), R = look.radius, now = Date.now();
     const rows = this.file ? [] : this.rows();
@@ -1191,17 +1368,31 @@ export default class FileTree extends View {
       .child(btn("ft-send", "@", "Send to agent", false, (cx) => sendToAgent(cx, join(this.root, this.file))));
 
     // Tools sit beside the filter box and change with the view.
-    const tools = this.compact ? [
-      ...vscodeBtn,
+    const foldersBtn = btn("ft-chains", "a/b", "Compact single-folder chains", this.compactFolders, () => {
+      this.compactFolders = !this.compactFolders;
+      this.savePrefs();
+    });
+    const agentBtn = btn("ft-agent", svg("mods/git-panel/copilot.svg").size(13),
+      this.agentOnly ? "Stop filtering by focused Copilot session" : "Recent files for the focused Copilot session", this.agentOnly, (cx) => {
+        this.agentOnly = !this.agentOnly;
+        if (this.compact) this.setView(this.agentOnly ? "recent" : "tree", cx);
+      });
+    const tools = this.compact && this.view === "recent" ? [
+      ...vscodeBtn, agentBtn,
+      btn("ft-tree", svg(ICON("folder")).size(12), "Back to tree", false, (cx) => this.setView("tree", cx)),
+    ] : this.compact ? [
+      ...vscodeBtn, agentBtn, foldersBtn,
       btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
       btn("ft-collapse", "⊟", "Collapse all", false, (cx) => this.collapseAll(cx)),
     ] : this.view === "tree" ? [
+      foldersBtn,
       btn("ft-up", "↑", "Up a folder", false, () => { if (!this.root) return; this.follow = false; this.pinned = this.root.replace(/[\\/][^\\/]+[\\/]?$/, "") || "/"; this.pinnedOn = this.on; }),
       btn("ft-home", "⌂", this.follow ? "Following the focused pane" : "Back to the focused pane's folder", this.follow, () => { this.follow = true; this.pinned = null; }),
       btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
       btn("ft-size", "Σ", this.showSize ? "Show dates" : "Show sizes", Boolean(this.showSize), () => { this.showSize = !this.showSize; this.savePrefs(); }),
       btn("ft-collapse", "⊟", "Collapse all", false, (cx) => this.collapseAll(cx)),
     ] : [
+      agentBtn,
       btn("ft-forget", "⊘", "Clear the list", false, () => { this.history = []; try { localStorage.setItem("history", "[]"); } catch {} }),
     ];
 
@@ -1218,7 +1409,7 @@ export default class FileTree extends View {
 
     const q = this.query.trim();
     const note = this.error || (!this.root ? "No folder"
-      : this.view === "recent" ? (rows.length ? null : q ? "No matches" : "Files the agent reads and writes here show up in this list")
+      : this.view === "recent" ? (rows.length ? null : this.agentOnly && !this.focusedSession() ? "Focus a local Copilot session to see its files" : q ? "No matches" : "Files the agent reads and writes here show up in this list")
       : this.searching && !rows.length ? "Searching…" : this.hits ? (rows.length ? null : "No matches") : this.loading && !rows.length ? "Loading files…" : !rows.length ? "Empty folder" : null);
     return root
       .when(!this.compact, (el) => el.child(this.summary(t, controls)))

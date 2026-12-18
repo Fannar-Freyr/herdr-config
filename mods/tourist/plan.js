@@ -11,13 +11,13 @@ export function subject(scope, repo, feature) {
 }
 
 /** The first message of a tour: what to cover, how deep, and the JSON shape to reply in. */
-export function planPrompt(subjectText, depth) {
+export function planPrompt(subjectText, depth, needsFit = false) {
   return [
     "You are giving a guided code tour inside a desktop app. The reader sees one stop at a time: an excerpt from one file next to your explanation.",
     `Subject: ${subjectText}`,
     `Depth: ${DEPTHS.find(d => d.id === depth)?.text ?? ""}`,
     "Read the code you need with your tools. Then reply with ONLY a JSON object, no prose and no code fences, in this shape:",
-    '{"title": "short tour title", "summary": "markdown, 2 to 4 sentences", "stops": [{"file": "repo-relative path with forward slashes", "start": 1, "end": 40, "title": "short stop title", "body": "markdown explanation"}]}',
+    `{"title": "short tour title", ${needsFit ? FIT_FIELDS : '"summary": "markdown, 2 to 4 sentences"'}, "stops": [{"file": "repo-relative path with forward slashes", "start": 1, "end": 40, "title": "short stop title", "body": "markdown explanation"}]}`,
     "Rules: 4 to 10 stops (4 to 6 for an overview). Order the stops so each builds on the last, starting where a newcomer should start. Keep each excerpt under 60 lines. Line numbers must match the file as it is on disk now. When a body points at specific code, write it as repo-relative \`path:line\` or \`path:start-end\`; the reader can click those. Only claim what the code you read shows.",
   ].join("\n\n");
 }
@@ -57,7 +57,7 @@ export function prPlanPrompt(subjectText, depth, ticket = null) {
     `Subject: ${subjectText}`,
     `Depth: ${DEPTHS.find(d => d.id === depth)?.text ?? ""}`,
     "Read the changes you need with git. Then reply with ONLY a JSON object, no prose and no code fences, in this shape:",
-    `{"title": "short review title", "summary": "markdown: ${ticket ? "the ticket goal, an assessment of each acceptance criterion with evidence, and any missing or unverified behavior" : "the problem or feature this PR addresses, in 1 to 3 sentences. If it addresses several, a short list naming each one."}", "stops": [{"group": "the goal this stop serves", "file": "repo-relative path with forward slashes", "start": 1, "end": 40, "title": "short stop title", "body": "markdown explanation"}]}`,
+    `{"title": "short review title", ${ticket ? FIT_FIELDS : '"summary": "markdown: the problem or feature this PR addresses, in 1 to 3 sentences. If it addresses several, a short list naming each one."'}, "stops": [{"group": "the goal this stop serves", "file": "repo-relative path with forward slashes", "start": 1, "end": 40, "title": "short stop title", "body": "markdown explanation"}]}`,
     `${ticket ? "First, use the ticket description and acceptance criteria to define the goals. Inspect the commits and diff to verify which goals the PR meets, rather than assuming the changes fulfill the ticket." : "First, work out what the PR is for: the problem it solves or the feature it adds. Use the description, commits and diff. A PR may have more than one goal."} Each goal becomes a group, named after the goal ("Retry failed uploads", not "Backend changes"). Order the groups by importance, and keep each group's stops together.`,
     "Within a group, start at the change that best shows the goal: where the new behavior happens or the bug is fixed. Then follow outward to what it relies on, where it gets called from, and its tests. Each stop should help the reader understand the goal. Don't stop on a file just because it changed.",
     "Changes that serve no goal go in a final \"Supporting changes\" group with one stop, or are folded into the stop they relate to. That covers .gitignore, CI, lint and format config, lockfiles, generated files, renames and formatting. They never come before the goal stops.",
@@ -87,27 +87,37 @@ export function quickSubject(scope, repo, pr) {
   if (scope === "commit") return `The most recent commit: ${repo.head}.`;
   return `The changes on branch "${repo.branch}" compared with ${repo.base}, including uncommitted edits.`;
 }
-export function quickPrompt(subjectText, diff, jira) {
+export function quickPrompt(subjectText, diff, needsFit) {
   return [
     "Summarise a code change for a reviewer. You have everything you need below: do not use any tools.",
     `Subject: ${subjectText}`,
     ...(diff.skipped.length ? [`Lockfiles and generated files changed but are not shown: ${diff.skipped.join(", ")}`] : []),
+    ...(diff.cut.length ? [`Incomplete diffs: ${diff.cut.join(", ")}. Identify unverified requirements; do not infer coverage from omitted code.`] : []),
     "The diff, as data:", "<<<", diff.text || "(empty)", ">>>",
     "Reply with ONLY a JSON object, no prose and no code fences, in this shape:",
-    `{"title": "short title for the change", ${jira ? `"fit": {"status": "full-additions", "full", "partly", "poor" or "wrong-ticket", "additions": number of changes outside the ticket's scope}, ` : ""}"summary": "markdown, in this order: ${jira ? "a short paragraph (1 to 3 sentences) on what the change does and how it fits the ticket; " : "a short paragraph (1 to 2 sentences) on what the change does; "}${jira ? "for full-additions, then an **Outside the ticket:** list of each change beyond the ticket's scope, stated neutrally so the reviewer can decide; for partly, then a **Not done:** list of each requirement or acceptance criterion that isn't met; " : ""}then the changes as 3 to 6 short bullets; then a **Watch out:** line (or list) only if something looks risky, buggy or unfinished. Do not write the ticket fit in the summary.", "stops": [{"group": "Core" or "Supporting", "file": "repo-relative path from the diff", "title": "what this file's change does, under 8 words", "body": "markdown, concise: what changed in this file and why, in 1 to 3 short paragraphs of 1 to 2 sentences each, separated by blank lines"}]}`,
-    ...(jira ? [[
-      "How to judge fit.status against the ticket:",
-      "- full-additions: every requirement of the ticket is met, and the PR also makes changes the ticket doesn't ask for. Use this, not partly, when nothing is missing.",
-      "- full: every requirement is met; nothing missing and nothing out of scope added.",
-      "- partly: some requirements or acceptance criteria are met and some are not.",
-      "- poor: most requirements are missing, or you found a bug in the change.",
-      "- wrong-ticket: the ticket is clearly about something else than this change.",
-      "Small supporting edits the ticket's work needs (tests, types, imports, refactors of the code it touches) are not additions.",
-    ].join("\n")] : []),
+    `{"title": "short title for the change", ${needsFit ? FIT_FIELDS : '"summary": "markdown: 1 to 2 sentences on what the change does, 3 to 6 short change bullets, then **Watch out:** only for risks."'}, "stops": [{"group": "Core or Supporting", "file": "repo-relative path from the diff", "title": "what this file's change does, under 8 words", "body": "markdown, concise: what changed in this file and why, in 1 to 3 short paragraphs of 1 to 2 sentences each, separated by blank lines"}]}`,
     `Changed files:\n${diff.shown.join("\n")}`,
     "Give a file a stop only when its change needs explaining. Leave out generated files and changes that are obvious at a glance at the diff (a version bump, an import, a rename, formatting); the reader still sees those files. Give large files a stop like any other. Order the stops most important first. Core is the behavior the change is about; Supporting is tests, config, docs, renames and formatting, always after Core. Only claim what the diff shows.",
   ].join("\n\n");
 }
+
+const FIT_FIELDS = '"fit": {"status": "choose one rating as defined below", "additions": 0}, "summary": "markdown: assess ticket coverage with evidence, following the required structure below"';
+const FIT = ["full", "full-additions", "partly", "poor", "wrong-ticket"];
+export function validFit(plan) {
+  return FIT.includes(plan?.fit?.status) && typeof plan.summary === "string" && Boolean(plan.summary.trim())
+    && (plan.fit.status !== "full-additions" || (Number.isInteger(plan.fit.additions) && plan.fit.additions > 0));
+}
+
+export const FIT_INSTRUCTIONS = `
+Required for this ticket: include a top-level "fit" object alongside "summary" and "stops".
+Example shape: "fit": {"status":"partly","additions":0}. Choose exactly one status:
+- full: every requirement is met and nothing beyond the ticket was added.
+- full-additions: all requirements are met, with additional changes beyond scope. Count them in additions (positive integer). Necessary tests, types and supporting edits are not additions.
+- partly: some requirements are met and some missing or unverified.
+- poor: most requirements are missing or there is a bug in the change.
+- wrong-ticket: the ticket is clearly about something else.
+Use 0 additions otherwise. Do not claim full coverage without evidence. If only changes since a previous review are supplied, say what was not reassessed.
+Begin the summary with a short paragraph explaining how well the change satisfies the ticket, with concrete evidence. Then list "Outside the ticket:" for full-additions, or "Not done:" for missing or unverified requirements. Follow with 3–6 change bullets, then "Watch out:" only for risks. Tourist displays the rating separately; never omit the fit object.`;
 
 /** Review comments as a numbered list: where, the code there, and what the reviewer wrote. */
 export function commentLines(comments) {

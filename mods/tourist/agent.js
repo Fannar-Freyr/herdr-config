@@ -4,6 +4,7 @@ import { exec, hc, readTextFile, writeTextFile, appHome } from "herdr";
 import * as fs from "fs/promises";
 import { AGENTS, TOOLS, FIX_TOOLS, COPILOT_TOOLS, COPILOT_FIX_TOOLS, COPILOT_MODEL, COPILOT_QUICK } from "./constants.js";
 import { guest, winHost } from "./wsl.js";
+import { utf8Size } from "./quick.js";
 
 let jobs = 0; // numbers each call's temp files
 // Where each agent was found (sh only). Herdr's PATH can miss nvm's bin, where copilot lives.
@@ -168,7 +169,7 @@ export class AgentSession {
     const name = agentName("copilot");
     if (!this.id) this.id = uuid();
     const exe = paths.copilot ?? "copilot";
-    const long = prompt.length > ARG_MAX;
+    const long = utf8Size(prompt, ARG_MAX) > ARG_MAX;
     const ask = long
       ? shq(`Read the file ${guest(inFile)} and follow the instructions in it exactly. Reply only as it asks.`)
       : `"$(cat ${shq(guest(inFile))})"`;

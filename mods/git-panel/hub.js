@@ -10,6 +10,33 @@ import { sh } from "./sh.js";
 
 const TIMEOUT = 20000;
 const MOST = 60;
+const cache = new Map();
+
+// Copies can disappear during a read. Don't depend on a closed copy's promise
+// settling: a waiting copy can take over after the command timeout.
+async function cached(key, ttl, load, cx, force = false) {
+  let entry = cache.get(key);
+  while (entry?.started && Date.now() - entry.started < TIMEOUT + 1000) {
+    await cx.sleep(50);
+    entry = cache.get(key);
+  }
+  if (!force && entry && Date.now() < entry.until) return entry.value;
+  const next = { started: Date.now(), value: entry?.value };
+  cache.set(key, next);
+  try {
+    next.value = await load();
+    next.until = Date.now() + ttl(next.value);
+  } catch {
+    next.until = Date.now() + 15000;
+  } finally {
+    next.started = 0;
+    for (const [id, item] of cache) {
+      if (cache.size <= 64) break;
+      if (!item.started || Date.now() - item.started > TIMEOUT + 1000) cache.delete(id);
+    }
+  }
+  return next.value;
+}
 
 // The worse of two states, for a commit or a pull request with several checks.
 const ORDER = ["fail", "running", "pass"];
@@ -32,11 +59,12 @@ async function json(args, cwd, on) {
 
 // The repository as GitHub names it: { name: "owner/repo", url }, or null when it is not there
 // (or `gh` is not, or is not logged in).
-export async function repo(cwd, on) {
-  try {
+export async function repo(cwd, on, cx) {
+  return cached(JSON.stringify(["repo", on, cwd]), () => 300000, async () => {
     const r = await json(["repo", "view", "--json", "nameWithOwner,url"], cwd, on);
-    return r?.url ? { name: r.nameWithOwner, url: r.url } : null;
-  } catch { return null; }
+    if (!r?.url) throw new Error("No GitHub repository");
+    return { name: r.nameWithOwner, url: r.url };
+  }, cx);
 }
 
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's
@@ -86,12 +114,14 @@ function failedCheck(check) {
 // { prs: [{ branch, oid, cross, number, title, url, draft, checks, failure }], runs: { sha: { state, url, name, id } },
 // releases: { tag: { latest, pre, draft } }, running }. A part that could not be read is empty.
 // `running`: a workflow is under way, so it is worth looking again soon.
-export async function read(cwd, on) {
-  const quiet = (p) => p.catch(() => []);
+export async function read(cwd, on, compact, url, force, cx) {
+  const list = (kind, fields, extra = []) => cached(JSON.stringify([kind, on, url]),
+    rows => kind === "run" && rows.some(r => state(r.status, r.conclusion) === "running") ? 15000 : 60000,
+    () => json([kind, "list", ...extra, "--limit", String(MOST), "--json", fields], cwd, on), cx, force);
   const [prs, runs, releases] = await Promise.all([
-    quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on)),
-    quiet(json(["run", "list", "--limit", String(MOST), "--json", "databaseId,headSha,status,conclusion,workflowName,url"], cwd, on)),
-    quiet(json(["release", "list", "--limit", String(MOST), "--json", "tagName,isLatest,isPrerelease,isDraft"], cwd, on)),
+    compact ? [] : list("pr", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup", ["--state", "open"]),
+    list("run", "databaseId,headSha,status,conclusion,workflowName,workflowDatabaseId,url"),
+    compact ? [] : list("release", "tagName,isLatest,isPrerelease,isDraft"),
   ]);
   const out = { prs: [], runs: {}, releases: {}, running: false };
   for (const p of prs ?? []) {
@@ -108,7 +138,13 @@ export async function read(cwd, on) {
     // of the same commit (main.js looks).
     out.prs.push({ branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository), number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks, failure });
   }
+  const seen = new Set();
   for (const r of runs ?? []) {
+    // gh returns newest first. An older failure must not mask a newer run
+    // of the same workflow, but failures of other workflows still count.
+    const key = `${r.headSha}:${r.workflowDatabaseId}`;
+    if (r.workflowDatabaseId && seen.has(key)) continue;
+    seen.add(key);
     const s = state(r.status, r.conclusion);
     if (!s) continue;
     if (s === "running") out.running = true;

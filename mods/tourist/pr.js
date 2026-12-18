@@ -1,10 +1,10 @@
 // Pull requests through the GitHub CLI: listing the open ones, and fetching one so
 // git can diff it without checking it out.
 import { exec, appHome } from "herdr";
-import { git } from "./git.js";
+import { git, readGit } from "./git.js";
 import { guest } from "./wsl.js";
 
-const VIEW_FIELDS = "number,title,body,url,author,headRefName,baseRefName,headRefOid,files,commits";
+const VIEW_FIELDS = "number,state,title,body,url,author,headRefName,baseRefName,baseRefOid,headRefOid,files,commits";
 
 /**
  * Runs gh and resolves with its exit code and output. On this computer it goes through gh.mjs,
@@ -94,20 +94,24 @@ const fetchPR = (root, on, number, base) =>
   exec("git", ["fetch", "--quiet", "origin", `+refs/pull/${number}/head:refs/tourist/pr-${number}`, base], { cwd: root, on, timeout: 120000 })
     .catch(e => ({ code: -1, stderr: String(e?.message ?? e) }));
 
-/** LOCAL: `base` (from the PR list) lets the fetch run while gh reads the PR; the login is cached. */
-export async function loadPR(root, on, number, base = null) {
+export async function loadPR(root, on, number, onMetadata = null) {
   const meP = login(root, on);
-  const early = base ? fetchPR(root, on, number, base) : null;
   const repo = await repoName(root, on);
   const p = JSON.parse(await gh(["pr", "view", String(number), "-R", repo, "--json", VIEW_FIELDS], { cwd: root, on }));
+  if (p.state !== "OPEN") throw new Error(`PR #${number} is no longer open.`);
+  onMetadata?.(p);
   const run = args => git(args, { cwd: root, on });
-  let fetched = early ? await early : null;
-  if (!fetched || fetched.code !== 0 || base !== p.baseRefName) fetched = await fetchPR(root, on, p.number, p.baseRefName);
-  if (fetched.code !== 0) {
-    const why = (fetched.stderr || fetched.stdout || "").trim().split("\n").filter(Boolean).slice(-2).join(" ");
-    throw new Error(`Could not fetch PR #${p.number} from origin.${why ? ` ${why.slice(-300)}` : ""}`);
+  // Reopened tours usually have both commits. Never substitute a stale local base ref.
+  const merge = () => run(["merge-base", p.baseRefOid, p.headRefOid]);
+  let mergeBase = await merge();
+  if (!mergeBase) {
+    const fetched = await fetchPR(root, on, p.number, p.baseRefName);
+    if (fetched.code !== 0) {
+      const why = (fetched.stderr || fetched.stdout || "").trim().split("\n").filter(Boolean).slice(-2).join(" ");
+      throw new Error(`Could not fetch PR #${p.number} from origin.${why ? ` ${why.slice(-300)}` : ""}`);
+    }
+    mergeBase = await merge();
   }
-  const mergeBase = await run(["merge-base", `refs/remotes/origin/${p.baseRefName}`, p.headRefOid]);
   if (!mergeBase) throw new Error(`Could not find where PR #${p.number} left ${p.baseRefName}.`);
   // Yours when gh's signed-in account wrote it. Unknown counts as someone else's, so a fix is never offered by mistake.
   const me = await meP;
@@ -115,7 +119,7 @@ export async function loadPR(root, on, number, base = null) {
   return {
     repo, number: p.number, title: p.title, body: p.body ?? "", url: p.url, author,
     me, mine: Boolean(me) && me.toLowerCase() === author.toLowerCase(),
-    head: p.headRefName, base: p.baseRefName, headOid: p.headRefOid, mergeBase,
+    head: p.headRefName, base: p.baseRefName, baseOid: p.baseRefOid, headOid: p.headRefOid, mergeBase,
     files: (p.files ?? []).map(f => f.path),
     commits: (p.commits ?? []).map(c => c.messageHeadline),
   };
@@ -151,7 +155,7 @@ export async function listThreads(pr, root, on) {
   const [out, states] = await Promise.all([
     gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments`,
       "-q", ".[] | {id, in_reply_to_id, path, line, side, start_line, start_side, author: .user.login, body, created: .created_at} | @json"], { cwd: root, on }),
-    threadStates(pr, root, on).catch(() => new Map()),
+    threadStates(pr, root, on).catch(() => null),
   ]);
   const all = out.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l));
   const side = s => s === "LEFT" ? "old" : "new";
@@ -160,13 +164,13 @@ export async function listThreads(pr, root, on) {
     threads.set(c.id, {
       id: c.id, file: c.path, line: c.line, side: side(c.side),
       ...(c.start_line != null ? { startLine: c.start_line, startSide: side(c.start_side ?? c.side) } : {}),
-      ...(states.get(c.id) ?? {}),
+      ...(states?.get(c.id) ?? {}),
       comments: [{ author: c.author, body: c.body, created: c.created }],
     });
   }
   for (const c of all.filter(c => c.in_reply_to_id)) threads.get(c.in_reply_to_id)?.comments.push({ author: c.author, body: c.body, created: c.created });
   for (const t of threads.values()) t.comments.sort((a, b) => a.created.localeCompare(b.created));
-  return [...threads.values()];
+  return { threads: [...threads.values()], partial: !states && threads.size > 0 };
 }
 
 /** Posts a reply at the end of a thread, as the signed-in gh account. */
@@ -187,17 +191,19 @@ export async function setThreadResolved(root, on, thread, resolved) {
 export async function prFileStats(root, on, pr) {
   // A re-review lists only the PR's files that changed since the last review.
   const paths = pr.sinceOid ? ["--", ...pr.files] : [];
-  const run = args => git(["diff", "--no-renames", ...args, fromOf(pr), pr.headOid, ...paths], { cwd: root, on });
+  const run = args => readGit(["diff", "-z", "--no-renames", ...args, fromOf(pr), pr.headOid, ...paths], { cwd: root, on });
   const [status, numstat] = await Promise.all([run(["--name-status"]), run(["--numstat"])]);
   const counts = new Map();
-  for (const line of String(numstat ?? "").split(/\r?\n/).filter(Boolean)) {
+  for (const line of numstat.split("\0").filter(Boolean)) {
     const [add, del, ...path] = line.split("\t");
     counts.set(path.join("\t"), { add: add === "-" ? null : +add, del: del === "-" ? null : +del });
   }
-  return String(status ?? "").split(/\r?\n/).filter(Boolean).map(line => {
-    const [letter, ...path] = line.split("\t"), file = path.join("\t");
-    return { file, status: letter[0], ...(counts.get(file) ?? { add: null, del: null }) };
-  });
+  const fields = status.split("\0"), files = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const file = fields[i + 1];
+    files.push({ file, status: fields[i], ...(counts.get(file) ?? { add: null, del: null }) });
+  }
+  return files;
 }
 
 /** Where the tour's diffs start: the commit last reviewed on a re-review, else the merge base. */
@@ -208,5 +214,5 @@ export function fromOf(pr) { return pr.sinceOid ?? pr.mergeBase; }
  * the whole PR's change even on a re-review.
  */
 export function prFileDiff(root, on, pr, file, whole = false) {
-  return git(["diff", "--no-color", "--unified=3", whole ? pr.mergeBase : fromOf(pr), pr.headOid, "--", file], { cwd: root, on });
+  return readGit(["diff", "--no-color", "--unified=3", whole ? pr.mergeBase : fromOf(pr), pr.headOid, "--", file], { cwd: root, on });
 }

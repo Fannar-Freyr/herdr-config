@@ -34,7 +34,12 @@ export default class WorkspaceStatus extends View {
     // Space layout profiles: asked for by the palette, the sidebar and my-worktree.
     this.layouts = new SpaceLayouts();
     if (checking()) return;
-    cx.timer.every(6000, (cx) => { if (window()?.visible !== false) { this.refresh(cx); this.pr.tick(this.where(), this.branch(), cx); } });
+    cx.timer.every(6000, (cx) => {
+      if (window()?.visible === false) return;
+      const at = this.where(cx);
+      this.refresh(cx, at);
+      this.pr.tick(at, this.branch(this.current(at)), cx);
+    });
     this.layouts.start(cx);
     cx.timer.every(1000, (cx) => { this.alerts.tick(cx); this.layouts.take(cx); });
     cx.spawn(async (cx) => {
@@ -42,8 +47,17 @@ export default class WorkspaceStatus extends View {
         const c = await nextCommand();
         if (c === "prompt") openPrompt(cx);
         else if (c === "notes") {
-          setShared("scratchpad.focus", Date.now());
-          run("layout.show", { id: "scratchpad" });
+          const f = focused();
+          if (!f?.pane) continue;
+          const open = panes().find(p => p.tab === f.tab && p.mod === "scratchpad");
+          if (open) {
+            run("pane.focus", { pane: open.pane });
+            run("scratchpad.focus");
+          } else {
+            // No props: keep the original per-space localStorage namespace.
+            setShared("scratchpad.split", { tab: f.tab, pane: f.pane, at: Date.now() });
+            run("pane.split", { pane: f.pane, direction: "right", mod: "scratchpad" });
+          }
         }
         else this.layouts.command(c, cx);
       }
@@ -79,8 +93,8 @@ export default class WorkspaceStatus extends View {
     cx.timer.after(0, (cx) => {
       this.syncQueued = false;
       const at = this.where(cx);
-      if ((at ? JSON.stringify(at) : null) !== this.key) this.refresh(cx);
-      this.pr.tick(at, this.branch(), cx);
+      if ((at ? JSON.stringify(at) : null) !== this.key || this.invalidated(at)) this.refresh(cx, at);
+      this.pr.tick(at, this.branch(this.current(at)), cx);
     });
   }
 
@@ -112,42 +126,67 @@ export default class WorkspaceStatus extends View {
 
   // Herdr's space branch is the first shown terminal's: none while a mod pane has focus.
   // The bar's own git read of where() knows it then.
-  branch() {
-    return this.current()?.branch ?? spaces().find(s => s.active)?.branch ?? null;
+  branch(git) {
+    return git ? git.branch : spaces().find(s => s.active)?.branch ?? null;
+  }
+
+  invalidated(at) {
+    const change = shared("git-panel.index-changed");
+    return at && change && change.at > (this.readAt ?? 0) && (change.on ?? null) === at.on &&
+      (change.root === at.cwd || change.root === this.git?.root);
+  }
+
+  snapshot(at) {
+    const panel = shared("git-panel.branch");
+    if (!at || !panel || panel.on !== at.on || (panel.cwd !== at.cwd && panel.root !== at.cwd)) return null;
+    const age = Date.now() - panel.at;
+    const change = shared("git-panel.index-changed");
+    if (change?.root === panel.root && (change.on ?? null) === at.on && change.at >= panel.at) return null;
+    return age >= 0 && age < 20000 ? panel : null;
   }
 
   // The git read for where() now: the latest if it's for this folder, else the one kept for it
   // (null until it is read, then branch() uses Herdr's).
-  current() {
-    const at = this.where();
+  current(at) {
     const key = at ? JSON.stringify(at) : null;
-    return key === this.key ? this.git : this.reads.get(key) ?? null;
+    const git = key === this.key ? this.git : this.reads.get(key);
+    const panel = this.snapshot(at);
+    return panel && panel.at >= (git?.at ?? 0) ? panel : git;
   }
 
-  refresh(cx) {
-    const at = this.where(cx);
+  refresh(cx, at = this.where(cx)) {
     const key = at ? JSON.stringify(at) : null;
     if (this.busy) { this.again = true; return; }
     if (!at) { this.git = null; this.key = null; return; }
+    this.readAt = Date.now();
+    const panel = this.snapshot(at);
+    if (panel && panel.at >= (this.reads.get(key)?.at ?? 0)) {
+      this.git = panel; this.key = key;
+      this.reads.delete(key); this.reads.set(key, panel);
+      if (this.reads.size > 40) this.reads.delete(this.reads.keys().next().value);
+      return;
+    }
     this.busy = true;
     cx.spawn(async (cx) => {
       let git = null;
       try {
-        const r = await exec("git", ["--no-optional-locks", "status", "--porcelain", "--branch"], { cwd: at.cwd, on: at.on, timeout: 5000 });
-        if (r.code === 0) {
-          const [head = "", ...rest] = r.stdout.split("\n");
+        // The bar needs only branch metadata, never a scan of untracked files.
+        const r = await exec("git", ["--no-optional-locks", "status", "--porcelain", "--branch", "-uno"], { cwd: at.cwd, on: at.on, timeout: 5000 });
+        if (r?.code === 0) {
+          const [head = ""] = r.stdout.split("\n", 1);
           // "## main...origin/main [ahead 1]", "## No commits yet on main", "## HEAD (no branch)".
           const branch = /^## (?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.|$| \[)/.exec(head)?.[1];
           git = {
             branch: branch && !branch.startsWith("HEAD (") ? branch : null,
-            changed: rest.filter(Boolean).length,
             ahead: Number(/ahead (\d+)/.exec(head)?.[1] ?? 0),
             behind: Number(/behind (\d+)/.exec(head)?.[1] ?? 0),
           };
         }
-      } catch {}
+      } catch { git = this.reads.get(key) ?? null; }
       this.busy = false;
-      const same = JSON.stringify(this.git) === JSON.stringify(git) && this.key === key;
+      const same = this.key === key && this.git?.branch === git?.branch &&
+        this.git?.ahead === git?.ahead && this.git?.behind === git?.behind;
+      if (git && !git.at) git.at = this.readAt;
       this.git = git; this.key = key;
       if (key) { this.reads.delete(key); this.reads.set(key, git); if (this.reads.size > 40) this.reads.delete(this.reads.keys().next().value); }
       if (this.again) { this.again = false; this.refresh(cx); }
@@ -245,7 +284,7 @@ export default class WorkspaceStatus extends View {
       .spring("top", { response: 420, damping: 0.62 }).transition("opacity", { duration: c.leaving ? 220 : 320, easing: "ease-out" })
       .gap(8).items_center().cursor_pointer().hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => cx.open_url(p.url))
-      .child(this.hop("pr-state", h_flex().id("pr-state").gap(4).items_center().text_color(look[1]).tooltip(`PR #${p.number}: ${look[2]}`).child(icon(look[0])).child(div().text_color(t.muted).child(`#${p.number}`))))
+      .child(this.hop("pr-state", h_flex().id("pr-state").gap(4).items_center().text_color(look[1]).tooltip(`PR #${p.number}: ${look[2]}${p.stale ? " · Last refresh failed" : ""}`).child(icon(look[0])).child(div().text_color(t.muted).child(`#${p.number}`))))
       .when(Boolean(ciDot), (el) => el.child(ciDot))
       .when(open && p.reviewing, (el) => el.child(this.hop("pr-copilot", div().id("pr-copilot").flex_none().tooltip("Copilot is reviewing")
         .child(icon("copilot").text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 })))))
@@ -281,27 +320,41 @@ export default class WorkspaceStatus extends View {
     const t = theme();
     const space = spaces().find(s => s.active);
     const at = this.where();
-    const branch = this.branch();
+    const g = this.current(at);
+    const branch = this.branch(g);
+    const jira = shared("jira.summary");
+    const match = /(?:^|[^A-Z0-9])([A-Z][A-Z0-9_]*-\d+)(?![A-Z0-9])/i.exec(branch ?? "");
+    const key = match?.[1].toUpperCase();
+    const ticket = jira?.tickets?.[key];
+    const linked = key && /^https:\/\//.test(jira?.site) && (ticket || key === match[1]);
+    const end = linked ? match.index + match[0].length : 0;
     const prChanged = this.pr.syncKey(at, branch);
-    if (!checking() && ((at ? JSON.stringify(at) : null) !== this.key || prChanged || this.pr.at === 0)) {
+    if (!checking() && ((at ? JSON.stringify(at) : null) !== this.key || prChanged || (branch && !this.pr.at) || this.invalidated(at))) {
       this.scheduleSync(cx);
     }
     if (!checking()) { this.syncTabs(cx); this.motion(cx); }
-    const g = this.current();
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
-    return h_flex().relative().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
-      // Measured so the snail's speech can be drawn over the whole bar (see the last child).
+    return h_flex().id("status-bar").relative().size_full().px(14).gap(16).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+      .on_size_change((size, cx) => this.snail.measure("bar", size.width, cx))
       .child(h_flex().id("status-left").flex_none().gap(16).items_center()
-        .on_size_change((size, cx) => this.snail.place(14 + 16 + size.width / (settings()?.zoom ?? 1), cx))
+        .on_size_change((size, cx) => this.snail.measure("labels", size.width, cx))
         .child(label(space?.machine ? "server" : "monitor", space?.machine ? machineLabel(space.machine) : localLabel()))
         .when(Boolean(branch), el => el.child(h_flex().gap(10).items_center()
-          .child(label("branch", branch))
+          .child(label("branch", !linked ? branch : h_flex().items_center()
+            .child(branch.slice(0, end - key.length))
+            .child(div().id("status-jira").px(4).rounded(4).bg(t.selected).text_color(t.accent).cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .tooltip(ticket ? `${key} · ${ticket.status} · ${ticket.summary}` : `Open ${key} in Jira`)
+              .on_click((_e, cx) => cx.open_url(`${jira.site}/browse/${key}`))
+              .child(match[1]))
+            .child(branch.slice(end))))
           .when(Boolean(g?.ahead || g?.behind), el => el.child(div().child([g.ahead ? `↑${g.ahead}` : "", g.behind ? `↓${g.behind}` : ""].filter(Boolean).join(" "))))
           .when(Boolean(this.chip), el => el.child(this.prChips(t))))))
-      .child(this.snail.view(t, cx, agents()))
+      .child(div().flex_1())
       .child(div().id("palette").text_color(t.dim).cursor_pointer().hover(s => s.text_color(t.muted))
+        .on_size_change((size, cx) => this.snail.measure("hint", size.width, cx))
         .on_click(() => (keys().some((k) => k.action === PALETTE) ? run("mod.open", { name: "palette" }) : run("app.palette")))
         .child(this.hint()))
-      .child(this.snail.speechLayer(t));
+      .child(this.snail.view(t, cx, agents()));
   }
 }

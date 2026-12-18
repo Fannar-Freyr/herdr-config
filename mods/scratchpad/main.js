@@ -1,8 +1,7 @@
-import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, EditorState, Editor } from "gpui-base";
-import { spaces, theme, settings, checking, nextCommand, run, shared } from "herdr";
+import { View, div } from "gpui-kit";
+import { EditorState, Editor } from "gpui-base";
+import { focused, panes, theme, settings, checking, nextCommand, run, shared, setShared } from "herdr";
 
-const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const KEY = (id) => `notes:${id || "_global"}`;
 
 // Obsidian-style Markdown list continuation on Enter:
@@ -31,10 +30,10 @@ function continued(before, text, cursor) {
 
 export default class Scratchpad extends View {
   init(_props, cx) {
-    const sp = this.activeSpace();
-    this.spaceKey = sp?.id ?? "_global";
+    const f = focused();
+    this.tab = f?.tab;
+    this.spaceKey = f?.space ?? "_global";
     this.swapping = false;
-    this.seenFocus = 0;
     this.text = checking() ? "" : (localStorage.getItem(KEY(this.spaceKey)) ?? "");
     this.prev = this.text;
 
@@ -85,13 +84,11 @@ export default class Scratchpad extends View {
     });
 
     if (!checking()) {
+      this.focusSoon(cx);
       cx.spawn(async (cx) => {
         for (;;) {
           const cmd = await nextCommand();
-          if (cmd === "focus") {
-            this.editor.focus();
-            cx.notify();
-          }
+          if (cmd === "focus") this.focusSoon(cx);
         }
       });
     }
@@ -101,16 +98,22 @@ export default class Scratchpad extends View {
     this.editor?.release();
   }
 
-  activeSpace() {
-    return spaces().find((s) => s.active) ?? null;
+  focusSoon(cx) {
+    cx.timer.after(30, () => {
+      const f = focused();
+      if (f?.tab === this.tab && panes().some(p => p.pane === f.pane && p.mod === "scratchpad")) this.editor.focus();
+    });
   }
 
-  syncSpace() {
-    const sp = this.activeSpace();
-    const nextKey = sp?.id ?? "_global";
-    if (nextKey === this.spaceKey) return sp;
-    this.spaceKey = nextKey;
-    const saved = checking() ? "" : (localStorage.getItem(KEY(nextKey)) ?? "");
+  closeEmpty() {
+    if (this.text.trim()) return;
+    const tab = panes().filter(p => p.tab === this.tab);
+    const me = tab.find(p => p.mod === "scratchpad");
+    if (me && tab.length > 1) run("pane.close", { pane: me.pane });
+  }
+
+  setText(saved) {
+    if (saved === this.text) return;
     this.text = saved;
     this.prev = saved;
     this.swapping = true;
@@ -119,49 +122,37 @@ export default class Scratchpad extends View {
     } finally {
       this.swapping = false;
     }
-    return sp;
   }
 
-  clear(cx) {
-    this.text = "";
-    this.prev = "";
-    this.swapping = true;
-    try {
-      this.editor.set_value("");
-    } finally {
-      this.swapping = false;
+  sizeOnOpen(width) {
+    if (checking() || !width || this.sized) return;
+    this.sized = true;
+    const split = shared("scratchpad.split");
+    if (!split || split.tab !== this.tab) return;
+    setShared("scratchpad.split", null);
+    if (Date.now() - split.at > 5000 || focused()?.tab !== this.tab) return;
+    // Grow the original pane once, leaving later divider drags alone.
+    const px = Math.round(width / settings().zoom - 286);
+    if (px > 0 && panes().some(p => p.tab === this.tab && p.pane === split.pane)) {
+      run("pane.resize", { pane: split.pane, direction: "right", px });
     }
-    if (!checking()) localStorage.removeItem(KEY(this.spaceKey));
-    cx.notify();
   }
 
   render(cx) {
-    this.syncSpace();
-    const focusReq = Number(shared("scratchpad.focus")) || 0;
-    if (!checking() && focusReq > this.seenFocus) {
-      this.seenFocus = focusReq;
-      cx.timer.after(0, () => this.editor.focus());
+    // Another tab in this space may have edited the same note.
+    if (!checking() && focused()?.tab === this.tab) {
+      this.setText(localStorage.getItem(KEY(this.spaceKey)) ?? "");
     }
 
-    const t = theme();
-    const hasText = this.text.length > 0;
-
-    return v_flex().id("scratchpad").size_full().min_h(0).bg(t.background).text_color(t.foreground)
+    return div().id("scratchpad").size_full().min_h(0).p(6).bg(theme().background)
+      .on_size_change(({ width }) => this.sizeOnOpen(width))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           this.editor.blur();
-          if (!this.text.trim()) run("layout.hide", { id: "scratchpad" });
+          this.closeEmpty();
           cx.stop_propagation();
         }
       })
-      .child(h_flex().h(24).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border).text_size(11)
-        .child(div().flex_none().font_medium().text_color(t.foreground).child("Notes"))
-        .child(div().flex_1())
-        .when(hasText, (e) => e.child(h_flex().id("scratchpad-clear").flex_none().p(3).items_center().rounded(4).cursor_pointer()
-          .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Clear note")
-          .on_click((_e, cx) => this.clear(cx))
-          .child(svg(CHROME("x")).size(11)))))
-      .child(div().id("scratchpad-body").flex_1().min_h(0).w_full().p(6)
-        .child(Editor.new(this.editor).size_full()));
+      .child(Editor.new(this.editor).size_full());
   }
 }

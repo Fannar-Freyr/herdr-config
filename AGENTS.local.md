@@ -1,17 +1,49 @@
 # Local setup notes
 
+## Using this config at home (Pi)
+
+- Keep the home layout. `layouts/main-git.json` is the work layout, not a migration
+  target. Check `herdr-app status` for the active layout before editing. Port the
+  blocks you want, not terminal IDs, saved clicks or the work machine's settings.
+  In `main-git`, `terminal-and-tools` groups `main` with `workspace-tools` so
+  dragging the divider beside Sprint/PRs doesn't resize Git/Files instead.
+- Keep `my-status` visible if you use Notes, space profiles or automatic tab hiding.
+  It hides the block named `tabs` with one or fewer unsettled tabs. Notes is now a
+  pane in the current tab, not a layout block; the pane header supplies its title.
+- `space-layouts.json` is machine-local. For a fresh Pi session, first verify `pi`
+  works in a Herdr shell, then use a profile leaf like `{"run":"pi"}`. Test with
+  **Apply** in a new tab. **Apply here** closes the old tab and only knows how to
+  resume Copilot. Save Pi work first; changing the launch command doesn't port resume.
+- Check what `agents()` reports for Pi before adapting agent features. The focused
+  file filter needs both a terminal-to-session map (`my-status/agent-dirs.js` →
+  `filetree.sessions`) and matching `session` values on file activity events.
+  A Pi adapter needs to supply both and update `filetree`'s `focusedSession()` guard.
+  Normal browsing and editing don't need hooks.
+- AI usage reads **Copilot** logs, not all Herdr agents. Hide it at home until
+  there's a Pi reader; don't treat missing cost data as zero or Pi tokens as AIC.
+  Ctrl+G (`my-status/prompt.js`), Tourist's Copilot calls and Mission TUI's Copilot
+  log reader also need separate adapters. Check Pi's installed extension and session
+  APIs rather than reusing Copilot lock files, CLI flags or event formats.
+- Check `settings().wsl` before using the Windows paths below. Verify `gh` and
+  `acli` on the machine running the commands. Configure `mods/git-panel/local.json`
+  and `mods/jira-sprint/local.json` locally if needed; both are ignored by Git.
+  Run `herdr-app check` on each adapted mod, then try it in the active layout.
+
 ## Themes
 
+- Browse themes waits 160 ms after navigation before applying the highlighted
+  theme to the whole app. Moving again cancels the pending preview, so scrolling
+  through the list doesn't repaint every terminal for each intermediate theme.
 - Add new themes to `themes-library/`, not `themes/`. Herdr's Settings draws every
   theme in `themes/` and fails ("interrupted") with too many (85 broke it, 22 was fine).
 - `themes/` holds only Herdr's own (`atom-one-dark`, `win98`) and the themes layouts use.
 - The `palette` mod (Ctrl+Shift+P → Browse themes…) lists both folders. Previewing or
-  picking a library theme copies it into `themes/`. Each time the palette opens, it
+  picking a library theme copies it into `themes/`. Each time Browse themes opens, it
   removes unedited copies that no layout or setting names. Search prefixes filter the
   list: `f:`/`favorites:`/`favourites:`, `l:`/`light:`, `d:`/`dark:` (e.g. `d: cat`).
 - Theme browser rollback (Esc / click outside): `app.theme` only writes the active
   layout's theme pick in `layouts/.state/` (the half matching the theme's lightness);
-  previews also set `appearance` in settings.json. The undo re-runs `app.theme` with the
+  previews only write `appearance` in settings.json when switching light/dark. The undo re-runs `app.theme` with the
   original picks (from `layout().theme`) and restores `appearance` read from the file
   (`settings()` doesn't expose it). Rules that fixed it: let Herdr dismiss the popup
   (no `on_mouse_down_out` with `stop_propagation`), do the undo in `close()` with no
@@ -60,22 +92,20 @@
 
 ## Status bar snail
 
-- `mods/my-status/snail.js` replaces the bar's middle spacer with a track (overflow hidden), where a snail crawls end to end.
+- `mods/my-status/snail.js` draws an absolute group relative to the whole status bar. Measured label and hint widths bound its crawl without shifting its position on space changes.
   - It moves at 13 px/s, eases out over the last 22 px, rests 1.6 s, turns, then waits 0.5 s.
   - Each leg is a native `left` transition with one timer per leg. `gen` drops stale timers, and `here()` estimates the position mid-leg.
-- The snail and its 9-drop trail are separate absolute elements. The trail's id is keyed by direction so it doesn't slide across on a turn.
-- SVGs:
-  - The body (`muted`) and the shell (`ansi3`) are tinted separately; `-right` files mirror the `-left` ones.
-  - `speech-tail-*.svg` is the bubble notch.
+- The mirrored `snail-body-*.svg` (`muted`) and spiral `snail-shell-*.svg` (`ansi3`) share the same moving parent as the speech bubble and 76 px trail. Its 13 drops appear at crawl speed and fade oldest first on braking, pausing or going to sleep.
 - Interaction:
-  - Hover pauses it and stops the bob. After 1.2 s it shows a random line from `SAYS` in a bubble: `ansi15` background, `ansi0` text.
-  - Click turns it; dragging moves it (window mouse move and up on the track).
+  - Hover pauses it and stops the bob. After 1.2 s it shows a random line from `SAYS` in an `ansi15` bubble with italic `ansi0` text and a `speech-tail-*.svg` notch.
+  - Click turns it; dragging moves it (window mouse move and up on the snail).
 - Mood (`sync`, fed `agents()` from main.js each render):
-  - Every agent `idle` (or none): `sleep` eases out from crawl speed over `DOZE` 3 s and stops; the trail fades (opacity transition), the bob stops and blue (`ansi4`) z / Z alternate via `.frames` every 1 s by its face (`zs`). Hover doesn't mutter while asleep.
+  - Defer `sleep` and `say` with `cx.timer.after(0, ...)`: they request redraws, which throw during render.
+  - Every agent `idle` (or none): `sleep` eases out from crawl speed over `DOZE` 3 s and stops; the trail fades, the bob stops and a blue (`ansi4`) z appears by its face. A higher Z blinks every second via `.frames`. Each has its own single-line box (`zs`). Hover doesn't mutter while asleep.
   - An agent newly `blocked` or `done`: bubble "Back to work, <loser|nerd|dork>." for 4 s (`say`). No speed-up.
-  - Dragging it while asleep wakes it with a `SAYS` line; let go while still sleepy and it stays put and sleeps again after `RENAP` 3 s (`naps` counter).
-- Speech bubble is not in the (clipping) track: `speechLayer` is a zero-width absolute layer, the bar's last child, at `origin` = 14 px padding + measured `status-left` width + 16 px gap, so it paints over the branch and the palette hint. The layer has the snail's `left` (origin + target) and the same `left` transition, so the bubble moves with him (the target alone is where he's heading, not where he is). The bubble id is keyed by direction so a turn redraws it on his new front.
-  - `stay()` (held or sleepy) gates every restart; `wake` sets off 0.4 s after an agent leaves idle.
+  - Dragging it while asleep wakes it with a `SAYS` line; let go while still sleepy and it stays put and sleeps again after `RENAP` 3 s.
+- The bubble is a child of the moving snail, not a separate transition. It uses the room on either side of the current position, reserving space for motion, and flips behind him near an edge.
+  - `go()` gates every restart while held or sleepy; it sets off 0.4 s after an agent leaves idle.
 
 ## Space layout profiles
 
@@ -110,6 +140,12 @@
 
 ## Third-party mods: filetree, file-icons
 
+- `a/b` folds single-folder chains (on by default). Recent can filter to the
+  focused local Copilot session. Missing modification times stay blank rather
+  than showing Jan 1970. Git and Files share WSL watches via `tools/wsl-watch.py`
+  and reuse matching `git-panel.branch` data. The WSL mode section below supersedes
+  the older Windows hook path and shell-write limitations in the original setup.
+
 Copied from https://github.com/cybertron288/herdr-mods (commit 34e7c33, `filetree/mods/*`). Local patch in `filetree` (re-apply after updating): an "Open in VS Code" header button (`openInCode` in main.js, `vscode.svg`, config key `vscode`: `code` or `code-insiders`). Also: no folder-name header. Recent's empty text says "the agent", not Claude. Indent is 8 px per level (`depth * 8` in the row builder; upstream 14). The header shows only while previewing a file (back, file name, actions); the VS Code button and Tree/Recent tabs are `controls` passed to `summary(t, controls)` and sit at the end of the branch line (or the "no git repo" line). No footer bar (removed; green commit flashes stay). Refresh timing matches git-panel: a 1.5 s tick reads when the watcher marked the tree stale, else every 15 s (8 s remote), pauses while Herdr isn't the active app, and skips when the last read was slow (cost×4); folders inside the WSL distro use `distro-watch.js` (a copy of git-panel's inotify watcher; keep the two in sync). "Send to agent" (menu, `a`, preview `@`): the menu hands it to its pane via shared `filetree.send {owner, abs, n}` (the popup is gone by then), and `sendToAgent` pastes 120 ms after `pane.focus`, because pasting at once left the text in the filetree. The button opens the git top (or the shown folder) in VS Code on Windows, using `--folder-uri vscode-remote://wsl+<distro>/<path>` for WSL machines, with the distro taken from `wslpath -w /`. Open with `pane.split {"mod":"filetree"}` (place is `none`). Double-click/Enter on a file: `config.json` `open` is `"window"` (a LOCAL value, `openWindow`): one Herdr window (key `filetree-editor`, 70%×80%) with filetree as its 30 px title bar (`props.bar`, `renderBar`) over a `file-editor` with props `{tab: "filetree-editor", window: true}` (LOCAL in file-editor: `window` stops left presses at its root, so only the title bar drags the window); each file is sent as `file-editor.open` with that tab, so files stack as editor tabs. The open window's id is module-level (`editorWindow`), cleared by the bar's `close()`, so it doesn't go stale across restarts. Agent activity works with Copilot via WSL hooks (not part of the mod): `~/.copilot/hooks/herdr-filetree.json` runs `~/.copilot/hooks/herdr-filetree-bridge.ts` (bun), an adapted copy of the mod's Claude `bridge.ts`. It maps Copilot's `tool_input.path` / `tool_result.text_result_for_llm`, parses Grep/Bash hits from text, picks up apply_patch file lines, and writes to `HERDR_FILETREE_DIR=/mnt/c/Users/fannar.kristinsson/.local/state/herdr-filetree` because the mod watches the Windows `home()`. That folder must exist before the pane opens, or the mod's watch loop quits until the pane is reopened. Files changed by shell commands aren't flashed in WSL spaces, because the mod skips folder watching for remote roots.
 
 Opening it: the palette entry "Mod: File tree" (its `mod.json` `palette`, splits right of the focused pane), and the top-right "Files" button, because the `main-git` layout's `panel-body` block `files` now holds `filetree` instead of the shipped `files` mod (the block id stays `files` so my-tabs' button and per-space panel memory still work).
@@ -123,7 +159,7 @@ Batched read (local): `refresh()` runs one `sh` script, `git.readScript(limit)`,
 
 `mods/git-panel/main.js` `head()`: no "Git Panel" title (the repo name leads), and the Graph/Refs tabs use the filetree's Tree/Recent style (icon, label only on the selected one, `t.selected` when on, no container background).
 
-WSL mode: Herdr's `watchFolder` never fires inside the distro, so `watch()` uses `distroWatch()` (`mods/git-panel/distro-watch.js`) for distro folders (`inDistro`). It's a `python3 -c` inotify watcher that exits on the first change (or after 9 min) and prints the paths. It skips git-ignored folders and `.git` except HEAD, index, refs and worktrees, and ignores `*.lock`. `cancel()` touches a stop file in `/tmp`. Over 8000 folders it exits 3 and the panel falls back to its 15 s timer.
+WSL mode: `watchFolder` never fires inside the distro. Keep `mods/git-panel/distro-watch.js` and `mods/filetree/distro-watch.js` identical. Both start `tools/wsl-watch.py`; a Linux lock elects one inotify owner per root. Subscribers read its latest batch in `cache/watches` every 600 ms, refreshing fully on skipped batches or owner changes. Removing a subscriber's `.live` file cancels it. Helpers renew after 9 min; over 8000 folders they exit 3 and panels fall back to their timers.
 
 Auto-select (`read()`, `this.top`): when uncommitted changes appear the "work" row is selected; when HEAD moves to a new commit with a clean tree, that commit is selected. Only on a change within the same repo, not on first read.
 
@@ -143,7 +179,17 @@ PR section (local addition, under Changes): `mods/git-panel/prs.js` reads open P
 
 ## PR hover card (pr-card)
 
-PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-panel's PR section opens it as a popup beside the row (side with room), with status, labels, branches, +/−, files, comments, a description excerpt, reviewers and a checks bar from `gh pr view` (cached 1 min per URL). git-panel opens it from `on_mouse_move` (an open popup blocks hover underneath) and passes the row's `bounds`; the card closes itself via `on_window_mouse_move` once the pointer leaves that box. Shared `pr-card.open {url,id}` / `pr-card.closed` coordinate them (the next row opens at once). Details slide in with a height transition, except when cached.
+- Git publishes `git-panel.prs` for Sprint and the status bar; Sprint publishes
+  `jira.summary`. Match whole ticket keys in branches and PRs, not prefixes.
+  Linked tickets, PRs and spaces let you jump between panels; click a ticket
+  key in the status bar's branch to open Jira.
+- Hover a PR row for 450 ms for details, checks, merge readiness and changes
+  since your last review when available. Rewritten history is flagged rather
+  than counted as new work. `gh pr view` details are cached by machine and URL,
+  invalidated by row changes, for 60 s (15 s during checks or review).
+- `git-panel` opens the popup from `on_mouse_move` and passes row `bounds`;
+  the card closes via `on_window_mouse_move` when the pointer leaves that box.
+  `pr-card.open {url,id}` / `pr-card.closed` let the next row open immediately.
 
 ## Jump to the agent that needs you
 
@@ -208,7 +254,7 @@ PR hover card (`mods/pr-card`, place `none`): resting 450 ms on a row in git-pan
 - Mod `exec` doesn't read `~/.bashrc`, so it has no `SSH_AUTH_SOCK`. `~/.bashrc` links keychain's agent to `~/.ssh/agent.sock`, and `~/.ssh/config` gives `github.com` `IdentityAgent ~/.ssh/agent.sock`, so mods' git over SSH (Tourist PR fetch, git-panel fetch/pull/push) can use the key.
 The user's mods work both before and after switching to WSL mode. In WSL mode exec without `on` runs in the distro; `appHome()` stays on Windows.
 - Windows-only branches check `!on && platform === "windows" && !settings()?.wsl`. Call Windows programs by `.exe` name; paths go through `wslpath -w`.
-- filetree: `winPath()` for open/reveal. VS Code for local folders uses `vscode-remote://wsl+${settings().wsl}`. Activity is read from the distro's `$HOME/.local/state/herdr-filetree`. `watchFolder` never fires for folders inside the distro (only `/mnt/...` ones), so in WSL mode `watchActivity` reads `activity.jsonl` incrementally from a saved byte offset (skipping parsing when unchanged, resetting on truncation) with adaptive backoff (600 ms shown / 1500 ms hidden / 3000 ms missing). For roots in the distro (`unwatched()`), Bash writes are found with `find -newermt` (`bashWrites`), and writes refresh the tree. After switching, drop `HERDR_FILETREE_DIR=...` from `~/.copilot/hooks/herdr-filetree.json`.
+- filetree: `winPath()` for open/reveal. VS Code for local folders uses `vscode-remote://wsl+${settings().wsl}`. In WSL mode `tools/wsl-watch.py --activity` waits for changes to `$HOME/.local/state/herdr-filetree/activity.jsonl` and returns complete new lines. Filetree keeps the inode, byte offset and boundary bytes to detect replacement and in-place compaction. `bashWrites` falls back to `find -newermt` when the distro root has no live watcher. After switching, drop `HERDR_FILETREE_DIR=...` from `~/.copilot/hooks/herdr-filetree.json`.
 - file-editor/preview.js: `guest()` maps appHome's `C:\` to `/mnt/c` for exec; `host()` maps it back for fs/promises.
   Wrap any new fs/promises call on a staged path in `host()` (e.g. `unlink(host(source))` in `readMarkdownImage`); `stamp()` skips PowerShell when `settings().wsl`.
 - my-status/space-layouts.js `exe()`: `wslpath -u` on the herdr-app.exe path, derived from appHome().
@@ -247,11 +293,12 @@ The user's mods work both before and after switching to WSL mode. In WSL mode ex
 
 ## AI usage (mods/ai-usage)
 
-- Completed workweeks are stored separately in `~/.cache/herdr-ai-weeks/v1-<Monday epoch>.json`. Refresh rebuilds a past snapshot from logs; browsing history leaves the live incremental cache intact. Daily bars, donut slices, cost segments and rankings use native transitions.
-- `Week` in the compact pane or `Mod: AI usage dashboard` opens a dedicated `tab.new` with `props.weekly`. `dashboard.js` shows local Monday-Friday credits, token cost mix, request/tool counts and sessions. Click a day to narrow the report; model and repository selections filter sessions. `week.js` reads usage records and tool starts using a separate incremental cache (`~/.cache/herdr-ai-week.json`); only reported nano-AIU totals count as credits. Tool counts are not charges. Current week refreshes every minute; earlier weeks refresh on demand.
-- The daily pane beside bash adapts to its size. Today's AIC total and Week button sit above hourly spend, model calls and live sessions. Hover the total for tokens, cache share and model costs; hover a space for its share. Taller panes show token stats inline and wider panes show percentages. Below 165 logical px high the hourly chart hides to leave space for the expandable spaces and sessions. Space bars show share of daily credits (`space.colors`); click a matched live session to focus its agent.
-- Data: `usage.js` holds a Python script run with `exec("python3", ["-c", SCRIPT, midnight])` every 30 s (paused while the window is hidden). It reads `~/.copilot/session-state/*/events.jsonl` `session.usage_record` lines from a saved byte offset and keeps hourly sums in `~/.cache/herdr-ai-usage.json` (7 days), so polls cost ~50 ms even with 100+ MB logs. Logs untouched since midnight are skipped. Session name/cwd from `workspace.yaml`; live = an `inuse.<pid>.lock` whose pid is alive.
-- A session's space: the space with a pane in the same folder, else the deepest one containing it or inside it; otherwise grouped by folder name. Only Copilot CLI (no Claude/Codex logs on this machine).
+- During reload the sidebar can show cached totals without storing session IDs,
+  names or working directories in that snapshot. Closing a view releases pending
+  read markers so another copy can retry.
+- Sidebar and daily pane: rolling 60-minute AIC, same-time yesterday comparison, model calls and live sessions. Hover the total for focused-session cost, tokens, cache share and model costs. Click an hour for details, or Week for the workweek. These reuse the AI usage dashboard tab in the current space. The full pane groups by space and `space.colors`; exact Copilot session IDs from `filetree.sessions` enable focus. Folder matches are local, unambiguous and for grouping only.
+- Dashboard (`props.weekly`): `period.js` supplies local date boundaries and comparable prior periods for today, yesterday, workweek, full week, calendar month, rolling 30 days and custom ranges up to 92 days. `report.js` aggregates by day, model and repository. Session detail estimates active time by summing event gaps up to five minutes. Model filters retain tools/time for matching session days; tool counts are not charges.
+- `source.js` shares reads. The visible daily view polls every 15 s during Copilot work, otherwise every minute; current reports refresh every minute. `collector.js` runs local Python 3 against `~/.copilot/session-state/*/events.jsonl`, indexing usage and tool categories incrementally in `~/.cache/herdr-ai-usage-v2.sqlite`. Only reported nano-AIU counts as AIC. No prompt or tool content is indexed. Completed workweeks use `~/.cache/herdr-ai-weeks/v2-<Monday epoch>.json`, with read-only fallback to v1. Refresh rescans logs but keeps more complete archived workdays. Run `node --test tools/ai-usage.test.mjs` for isolated reader and report tests.
 
 ## Mod palette entries
 
@@ -259,6 +306,7 @@ Every mod you can open on its own has a command palette entry titled `Mod: <name
 - The four GPUI showcases (showcase, gpui-ui, gpui-vectors, gpui-editor) open in a new tab (`tab.new`).
 - Tourist opens its full-screen popup (`mod.open`).
 - "Mod: Prompt editor" lives in `mods/my-status/mod.json` and runs `my-status.prompt` (the Ctrl+G opener), since the editor needs the focused agent's terminal.
+- "Mod: Notes" lives there too. Ctrl+Shift+G (`my-status.notes`) opens or focuses a scratchpad pane in this tab. Split without props so all tabs use the original per-space `notes:<space-id>` storage.
 
 No entry: layout parts (my-spaces, my-agents, my-tabs, my-pane, my-chrome, my-status, my-menu, my-worktree), helpers (editor-links, file-icons, pr-card), the palette itself, and Herdr's shipped mods. The palette mod's own hardcoded openers were removed in favor of these entries. Add an entry like this when adding a mod.
 
@@ -279,7 +327,7 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
 - WSL mode (`wsl.js`): `exec` runs in the distro, so Windows paths go through `guest()`,
   worktrees live in `~/.local/share/tourist/worktrees`, URLs open with `explorer.exe`.
 - GitHub goes through `gh`. Reviews, merges and fix pushes ask first; thread replies post on Enter.
-  A PR tour leaves a `refs/tourist/pr-<n>` ref. The PR picker leaves out dependabot (`listPRs` uses a single `gh api graphql` search query with `-author:app/dependabot`),
+  Fetching missing PR commits leaves a `refs/tourist/pr-<n>` ref. The PR picker filters out Dependabot after a single `gh api graphql` query,
   including gitmoji `titleHTML` and +/− counts in one call. Step 1 offers only Pull request
   (first) and Branch changes (`SCOPES`); the PR list starts loading when Tourist opens.
 - A saved tour is offered, not taken (`askSaved`: y opens it, n plans anew). q closes Tourist's pane
@@ -292,19 +340,25 @@ Ctrl+Shift+P `mods/palette` reads every mod's `palette` entries, like Herdr's ow
   or repo instructions). The result has one stop per file that needs explaining (not generated or trivial), whole diff, summary on every file, and no Deeper or More technical buttons.
 - Jira (`jira.js`): the key in the PR title (after the gitmoji), else the branch, is read with
   `acli jira workitem view` while the PR loads. `withJira` adds it to every PR and branch prompt.
-  The tour shows it as a clickable card; no key or acli means no ticket.
-- Ticket fit (Quick summary with a ticket): `quickPrompt` asks for `fit: {status, additions}`, status
+  The tour shows it as a clickable card. A failed lookup offers Retry or Continue without Jira.
+- Ticket fit (all depths with a ticket): `FIT_INSTRUCTIONS` requires `fit: {status, additions}`, status
   `full-additions | full | partly | poor | wrong-ticket`, with definitions. `views/tour.js` `fitLine` draws
   "Ticket fit: X" above the summary with a drawn circle (ansi2 Full, ansi3 Partly, ansi1 Poor; 🤔 Wrong
   ticket). The summary itself: fit paragraph, "Outside the ticket:" / "Not done:" list, bullets, Watch out.
 - `askCopilot` uses `--output-format=json` (not `-s`) piped through `grep` for `assistant.message` and
   `session.usage_checkpoint` lines only (raw deltas pass `readTextFile`'s 1 MiB cap). `plan.made` holds
   seconds, AI credits and step times (PR, Jira, diff, agent), shown under the summary. A Quick plan with no
-  notes gets a "No note needed" stop per file. `loadPR` fetches alongside `gh pr view` when the list gave
-  the base branch, and caches the gh login per machine.
+  notes gets a "No note needed" stop per file. Direct Quick opens skip the picker and branch scan.
+  `loadPR` uses the base and head from `gh pr view`, fetches only if needed, and caches the gh login per machine.
 
 ## Mission-control radio & mod polling conventions
 
+- Mission TUI: `M` selects KNOT (trefoil). It shares LISSA's `drawStrand` in
+  `tools/mission-tui/app.ts`; the glow is depth-sorted with the path so nearer
+  strands cover it. On another machine check `NODE_BIN` and `APP_SCRIPT` in
+  `mods/mission-tui/main.js` and `HERDR_MISSION_STATE` / `STATE_PATH` in the TUI.
+  Keep the `mission-tui` and `mission-tui-term` block IDs; restart the widget
+  to bind a local terminal instead of relying on the saved work terminal ID.
 - Shared radio feed: `mods/my-tabs/radio.js` is the single producer when the topbar radio is enabled (`my-tabs` visible in `layout()` and toggled on via palette "Toggle topbar radio"). It publishes `shared("radio.owner")` (`{ active, at }`) and `shared("radio.feed")` (`{ entries, at }`). `mods/synth-scope` and `mods/agent-radio` consume `shared("radio.feed")` instead of running their own `hc read` loops, falling back to local polling only when `my-tabs` is absent or topbar radio is off. In `radio` mode, `synth-scope` uses a 1 s slow loop instead of 30 fps ticks.
 - `mods/ci-strip/ci.js` caches `owner/repo` and `gh auth token` per machine and polls GitHub Actions REST (`?per_page=35`) directly via `fetch()` with `If-None-Match` (`ETag`); `304 Not Modified` responses trigger zero `cx.notify()` redraws and cost no REST rate-limit quota (falls back to `gh run list`).
 - Polling/lifecycle conventions across custom mods: guard `init()` timers/spawns with `if (checking()) return;`, release watches/editor state in `close()`, keep `setShared`/`run`/network spawns out of `render()` (defer via `cx.timer.after(0, ...)`), and gate background timers on `window()?.visible` plus visibility in the active layout/tab (`ci-strip`, `jira-sprint`, `filetree`, `tourist`, `my-status`, `my-spaces`).

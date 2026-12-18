@@ -80,7 +80,7 @@
               "id": "mission-tui-term",
               "type": "block",
               "content": {
-                "terminal": "t16k"
+                "terminal": "t17t"
               }
             }
           ],
@@ -111,6 +111,7 @@
           "size": {
             "px": 42
           },
+          "hidden": true,
           "window_drag": true
         },
         {
@@ -118,103 +119,91 @@
           "type": "row",
           "children": [
             {
-              "id": "main",
-              "type": "block",
-              "content": {
-                "tab": "active",
-                "pane": {
-                  "header": {
-                    "content": {
-                      "mod": "my-pane"
-                    },
-                    "reveal": "always",
-                    "height": 24,
-                    "position": "top"
-                  },
-                  "background": "background",
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "focus": {
-                    "width": 1,
-                    "color": "accent"
-                  },
-                  "radius": 8,
-                  "gap": 8,
-                  "lone": true
-                }
-              }
-            },
-            {
-              "id": "scratchpad",
-              "type": "block",
-              "content": {
-                "mod": "scratchpad"
-              },
-              "size": {
-                "px": 240
-              },
-              "min": 160,
-              "max": 480,
-              "hidden": true,
-              "background": "background",
-              "border": {
-                "width": 1,
-                "color": "border"
-              },
-              "radius": 8
-            },
-            {
-              "id": "workspace-tools",
-              "type": "column",
+              "id": "terminal-and-tools",
+              "type": "row",
               "children": [
                 {
-                  "id": "git-compact",
+                  "id": "main",
                   "type": "block",
                   "content": {
-                    "mod": "git-panel",
-                    "props": {
-                      "compact": true
+                    "tab": "active",
+                    "pane": {
+                      "header": {
+                        "content": {
+                          "mod": "my-pane"
+                        },
+                        "reveal": "always",
+                        "height": 24,
+                        "position": "top"
+                      },
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      },
+                      "radius": 8,
+                      "gap": 8,
+                      "lone": true
                     }
-                  },
-                  "size": {
-                    "weight": 0.9354351758956909
-                  },
-                  "min": 160,
-                  "background": "background",
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "radius": 8
+                  }
                 },
                 {
-                  "id": "files-compact",
-                  "type": "block",
-                  "content": {
-                    "mod": "filetree",
-                    "props": {
-                      "compact": true
+                  "id": "workspace-tools",
+                  "type": "column",
+                  "children": [
+                    {
+                      "id": "git-compact",
+                      "type": "block",
+                      "content": {
+                        "mod": "git-panel",
+                        "props": {
+                          "compact": true
+                        }
+                      },
+                      "size": {
+                        "weight": 0.9354351758956909
+                      },
+                      "min": 160,
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "radius": 8
+                    },
+                    {
+                      "id": "files-compact",
+                      "type": "block",
+                      "content": {
+                        "mod": "filetree",
+                        "props": {
+                          "compact": true
+                        }
+                      },
+                      "size": {
+                        "weight": 1.0645641088485718
+                      },
+                      "min": 160,
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "radius": 8
                     }
-                  },
+                  ],
                   "size": {
-                    "weight": 1.0645641088485718
+                    "px": 294
                   },
-                  "min": 160,
-                  "background": "background",
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "radius": 8
+                  "min": 220,
+                  "max": 520,
+                  "gap": 8
                 }
               ],
-              "size": {
-                "px": 300
-              },
-              "min": 220,
-              "max": 520,
               "gap": 8
             },
             {
@@ -260,7 +249,7 @@
                 }
               ],
               "size": {
-                "px": 354
+                "px": 341
               },
               "min": 240,
               "max": 520,
@@ -287,7 +276,7 @@
   "background": "canvas",
   "theme": {
     "light": "x-madrid",
-    "dark": "jump-start"
+    "dark": "challenger-deep"
   },
   "terminal_padding": [
     14,

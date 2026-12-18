@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
-import { spaces, theme, settings, run, openOverlay, checking, layout, panes, focused, setShared, window as app, appHome, readTextFile } from "herdr";
+import { spaces, theme, settings, run, openOverlay, checking, layout, panes, focused, shared, setShared, window as app, appHome, readTextFile } from "herdr";
 import { fetchSite, fetchSprint, fetchActiveSprintName, fetchDetail, relativeTime } from "./jira.js";
 
 const POLL = 120000;
@@ -58,19 +58,25 @@ export default class JiraSprint extends View {
     this.local = {};
     this.site = null;
     this.sprintName = null;
+    this.nameExpires = 0;
     this.items = checking() ? [] : null;
     this.error = null;
     this.loading = false;
     this.req = 0;
-    this.lastAt = 0;
+    this.nextAt = 0;
+    this.failures = 0;
     this.folded = new Set(JSON.parse(localStorage.getItem("jira.folded") ?? '["Done"]'));
     this.selected = null; // ticket key when viewing details
     this.details = new Map();
     this.detailError = null;
-    this.detailLoading = false;
+    this.detailLoading = new Set();
     if (checking()) return;
-    if (this.shows()) this.refresh(cx);
-    cx.timer.every(POLL, (cx) => { if (app()?.visible !== false && this.shows()) this.refresh(cx); });
+    this.poll(cx);
+    cx.timer.every(5000, (cx) => this.poll(cx));
+  }
+
+  poll(cx) {
+    if (!this.loading && Date.now() >= this.nextAt && app()?.visible !== false && this.shows()) this.refresh(cx);
   }
 
   async loadLocal() {
@@ -87,30 +93,38 @@ export default class JiraSprint extends View {
   }
 
   refresh(cx, { force = false } = {}) {
-    if (this.loading && !force) return;
+    if (this.loading) return;
     const req = ++this.req;
     this.loading = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         await this.loadLocal();
+        const board = this.local.boardUrl;
+        const readName = force || board !== this.board || Date.now() >= this.nameExpires;
         const [site, sprintName, items] = await Promise.all([
           fetchSite(),
-          fetchActiveSprintName(this.local.boardUrl),
+          readName ? fetchActiveSprintName(board) : null,
           fetchSprint("mine"),
         ]);
-        if (site) this.site = site;
-        if (sprintName) this.sprintName = sprintName;
         if (req !== this.req) return;
+        if (site) this.site = site;
+        if (board !== this.board) { this.board = board; this.sprintName = null; this.nameExpires = 0; }
+        if (sprintName) { this.sprintName = sprintName; this.nameExpires = Date.now() + 600000; }
         this.items = items;
         const active = items.filter((i) => !/done|closed|resolved/i.test(i.status ?? "")).length;
         const blocked = items.filter((i) => /block/i.test(i.status ?? "")).length;
-        setShared("jira.summary", { total: items.length, active, blocked, items: items.slice(0, 6).map((i) => `${i.key} ${i.status ?? ""}`.trim()) });
+        const summary = { total: items.length, active, blocked, items: items.slice(0, 6).map((i) => `${i.key} ${i.status ?? ""}`.trim()) };
+        summary.site = this.site;
+        summary.tickets = Object.fromEntries(items.map(({ key, summary, status }) => [key, { summary, status }]));
+        if (JSON.stringify(shared("jira.summary")) !== JSON.stringify(summary)) setShared("jira.summary", summary);
         this.error = null;
-        this.lastAt = Date.now();
+        this.failures = 0;
+        this.nextAt = Date.now() + POLL;
       } catch (e) {
         if (req !== this.req) return;
         this.error = String(e?.message ?? e);
+        this.nextAt = Date.now() + Math.min(300000, 15000 * 2 ** this.failures++);
       } finally {
         if (req === this.req) {
           this.loading = false;
@@ -129,23 +143,25 @@ export default class JiraSprint extends View {
   openTicket(key, cx) {
     this.selected = key;
     this.detailError = null;
-    if (this.details.has(key)) { cx.notify(); return; }
+    const cached = this.details.get(key);
+    if (cached && Date.now() - cached.at < POLL) { cx.notify(); return; }
     this.loadDetail(key, cx);
   }
 
   loadDetail(key, cx) {
-    this.detailLoading = true;
+    if (this.detailLoading.has(key)) { cx.notify(); return; }
+    this.detailLoading.add(key);
     this.detailError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const d = await fetchDetail(key);
-        this.details.set(key, d);
+        this.details.set(key, { ...d, at: Date.now() });
         if (this.selected === key) this.detailError = null;
       } catch (e) {
         if (this.selected === key) this.detailError = String(e?.message ?? e);
       }
-      if (this.selected === key) this.detailLoading = false;
+      this.detailLoading.delete(key);
       cx.notify();
     });
   }
@@ -156,9 +172,10 @@ export default class JiraSprint extends View {
 
   // Match a ticket key against open Herdr spaces (branch name or space name).
   matchSpace(key, spList) {
-    const k = key.toLowerCase();
-    return spList.find((s) =>
-      (s.branch ?? "").toLowerCase().includes(k) || (s.name ?? "").toLowerCase().includes(k)) ?? null;
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/i.test(key)) return null;
+    const ticket = new RegExp(`(?:^|[^A-Z0-9])${key}(?![A-Z0-9])`, "i");
+    const matches = (text) => ticket.test(text ?? "");
+    return spList.find(s => matches(s.branch)) ?? spList.find(s => matches(s.name)) ?? null;
   }
 
   progressBar(t, items) {
@@ -183,6 +200,22 @@ export default class JiraSprint extends View {
           .transition("width", { duration: 380, easing: "ease-out" }).tooltip(`${dev} In Development`)))
         .when(todo > 0, (e) => e.child(div().id("jp-todo").h_full().w(pct(todo)).bg(tint(t.ansi3, 0.55))
           .transition("width", { duration: 380, easing: "ease-out" }).tooltip(`${todo} Ready / To Do`))));
+  }
+
+  linkedPrs(t, key) {
+    return (this.byTicket.get(key) ?? []).map(({ id, pr }) => {
+      const ci = { pass: t.ansi2, fail: t.ansi1, running: t.ansi3 }[pr.checks];
+      return h_flex().id(`jira-pr-${key}-${id}`).h(20).flex_none().px(5).gap(5).items_center().rounded(4)
+        .bg(tint(t.foreground, 0.05)).text_size(10.5).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.accent))
+        .tooltip(`${id} · ${pr.branch ?? ""} · CI: ${pr.checks ?? "no checks"} · Unresolved threads: ${pr.unresolved}`)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(pr.url); })
+        .child(svg(GIT_ICON(pr.draft ? "pr-draft" : "pr-open")).size(12).flex_none().text_color(pr.draft ? t.dim : t.ansi2))
+        .child(div().flex_1().min_w(0).truncate().child(id.slice(id.indexOf("/") + 1)))
+        .when(pr.unresolved > 0, (el) => el.child(svg(GIT_ICON("comment")).size(11)).child(String(pr.unresolved)))
+        .when(Boolean(ci), (el) => el.child(div().size(7).flex_none().rounded_full().bg(ci)));
+    });
   }
 
   renderCard(t, item, spList, mono) {
@@ -221,17 +254,18 @@ export default class JiraSprint extends View {
         .when(Boolean(prio), (e) => e.child(div().flex_none().px(5).h(16).flex().items_center().rounded(4)
           .bg(tint(prio.color, 0.14)).text_size(9.5).font_medium().text_color(prio.color).child(prio.label))))
       .child(div().min_w(0).text_size(12).font_medium()
-        .text_color(done ? t.muted : t.foreground).child(item.summary));
+        .text_color(done ? t.muted : t.foreground).child(item.summary))
+      .children(this.linkedPrs(t, item.key));
   }
 
   renderDetail(t, spList, mono) {
     const key = this.selected;
     const base = (this.items ?? []).find((x) => x.key === key);
     const d = this.details.get(key);
+    const loading = this.detailLoading.has(key);
     const item = d ?? base ?? { key, summary: "", status: "", category: "undefined", type: "", priority: "" };
     const url = this.ticketUrl(key);
     const matched = this.matchSpace(key, spList);
-    const activeSpace = spList.find((s) => s.active) ?? spList[0];
     const sc = statusColor(t, item.status, item.category);
     const tc = typeColor(t, item.type);
     const prio = priorityBadge(t, item.priority);
@@ -248,7 +282,7 @@ export default class JiraSprint extends View {
         .child(h_flex().id("jira-detail-reload").flex_none().h(24).px(5).items_center().rounded(6).cursor_pointer()
           .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Refresh ticket")
           .on_click((_e, cx) => this.loadDetail(key, cx))
-          .child(this.detailLoading ? svg(CHROME("spinner")).size(13).flex_none().spin(900) : svg(GIT_ICON("fetch")).size(13).flex_none()))
+          .child(loading ? svg(CHROME("spinner")).size(13).flex_none().spin(900) : svg(GIT_ICON("fetch")).size(13).flex_none()))
         .when(Boolean(url), (e) => e.child(h_flex().id("jira-open-web").h(24).px(8).gap(4).items_center().rounded(6)
           .bg(tint(t.accent, 0.14)).text_size(11).font_medium().text_color(t.accent).cursor_pointer()
           .hover((s) => s.bg(tint(t.accent, 0.24)))
@@ -284,11 +318,12 @@ export default class JiraSprint extends View {
                 props: { folder: this.local.worktreeRepo, machine: null, action: "new", base: "default", layout: true, prefill: `${key}/` },
               }))
               .child("+ New worktree"))))
+          .children(this.linkedPrs(t, key))
           .when(Boolean(d?.assignee || d?.updated), (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim)
             .when(Boolean(d?.assignee), (el) => el.child(d.assignee))
             .when(Boolean(d?.updated), (el) => el.child(`Updated ${relativeTime(d.updated)}`))))
           .child(div().h(1).w_full().bg(t.border))
-          .when(this.detailLoading && !d, (e) => e.child(div().py(8).text_size(12).text_color(t.dim).child("Loading ticket details…")))
+          .when(loading && !d, (e) => e.child(div().py(8).text_size(12).text_color(t.dim).child("Loading ticket details…")))
           .when(Boolean(this.detailError), (e) => e.child(div().py(6).text_size(11.5).text_color(t.ansi1).child(this.detailError)))
           .when(Boolean(d), (e) => e.child(v_flex().gap(10)
             .child(d.description
@@ -309,13 +344,24 @@ export default class JiraSprint extends View {
   }
 
   render(cx) {
-    if (!checking() && !this.loading && !this.refreshQueued && (this.items === null || Date.now() - this.lastAt >= POLL)) {
+    if (!checking() && !this.loading && !this.refreshQueued && Date.now() >= this.nextAt && app()?.visible !== false) {
       this.refreshQueued = true;
-      cx.timer.after(0, (cx) => { this.refreshQueued = false; if (this.shows()) this.refresh(cx); });
+      cx.timer.after(0, (cx) => { this.refreshQueued = false; this.poll(cx); });
     }
     const t = theme();
     const mono = settings().font_family ?? "JetBrains Mono";
     const spList = spaces();
+    const inbox = shared("git-panel.prs");
+    this.byTicket = new Map();
+    if (inbox && inbox.on === (spList.find((s) => s.active)?.machine ?? null) && Date.now() - inbox.at < 300000) {
+      for (const [id, pr] of Object.entries(inbox.items ?? {})) {
+        if (!/^https:\/\//.test(pr.url)) continue;
+        for (const key of pr.keys ?? []) {
+          if (!this.byTicket.has(key)) this.byTicket.set(key, []);
+          this.byTicket.get(key).push({ id, pr });
+        }
+      }
+    }
     if (this.selected) return this.renderDetail(t, spList, mono);
 
     const grouped = new Map();
@@ -328,9 +374,25 @@ export default class JiraSprint extends View {
       groupRank(a.status, a.category) - groupRank(b.status, b.category) || a.status.localeCompare(b.status));
 
     const say = (text, color = t.dim) => div().px(12).py(12).text_size(12).text_color(color).child(text);
+    const empty = !(this.error && !this.items) && this.items !== null && !groups.length;
+    const emptyState = () => {
+      const allDone = this.items.length > 0;
+      const iconPath = CHROME(allDone ? "circle-check" : "layers");
+      const accent = allDone ? t.ansi2 : t.muted;
+      const tone = allDone ? accent : t.foreground;
+      return v_flex().size_full().items_center().justify_center().px(16).gap(8)
+        .child(h_flex().size(36).rounded(18).items_center().justify_center()
+          .bg(tint(tone, allDone ? 0.1 : 0.05))
+          .border(1).border_color(tint(tone, allDone ? 0.22 : 0.09))
+          .child(svg(iconPath).size(17).text_color(accent)))
+        .child(v_flex().items_center().gap(2)
+          .child(div().text_size(12.5).font_medium().text_color(t.muted)
+            .child(allDone ? "All caught up" : "No sprint tickets"))
+          .child(div().text_size(11.5).text_color(t.dim)
+            .child(allDone ? "All your tickets in this sprint are done." : "No tickets assigned to you in the active sprint.")));
+    };
     const body = this.error && !this.items ? [say(`Could not load sprint: ${this.error}`, t.ansi1)]
       : this.items === null ? [say("Loading active sprint…")]
-      : !groups.length ? [say("No tickets assigned to you in the active sprint.")]
       : groups.map((g) => {
           const folded = this.folded.has(g.status);
           const sc = statusColor(t, g.status, g.category);
@@ -358,12 +420,14 @@ export default class JiraSprint extends View {
         .child(h_flex().id("jira-refresh").flex_none().h(24).px(5).items_center().rounded(6).cursor_pointer()
           .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip(this.error && this.items ? `Last refresh failed: ${this.error}` : "Refresh sprint")
-          .on_click((_e, cx) => this.refresh(cx))
+          .on_click((_e, cx) => this.refresh(cx, { force: true }))
           .child(this.loading ? svg(CHROME("spinner")).size(13).flex_none().spin(900) : svg(GIT_ICON("fetch")).size(13).flex_none())))
       .when(Boolean(this.items?.length), (e) => e.child(this.progressBar(t, this.items)))
       .child(div().flex_none().h(1).bg(t.border))
       .child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("jira-list").absolute().inset_0().overflow_y_scroll().px(8).py(8).gap(10).children(body))
-        .child(Scrollbar.vertical("jira-list").absolute().inset_0()));
+        .when(empty, (el) => el.child(emptyState()))
+        .when(!empty, (el) => el
+          .child(v_flex().id("jira-list").absolute().inset_0().overflow_y_scroll().px(8).py(8).gap(10).children(body))
+          .child(Scrollbar.vertical("jira-list").absolute().inset_0())));
   }
 }

@@ -3,7 +3,7 @@
 import { appHome, exec, home } from "herdr";
 import { inWsl } from "./wsl.js";
 import * as fs from "fs/promises";
-import { git } from "./git.js";
+import { git, readGit } from "./git.js";
 import { commentKey } from "./comments.js";
 
 /** The local branch the worktree uses. Its own name, so the PR branch can stay checked out elsewhere. */
@@ -29,8 +29,8 @@ export async function openWorktree(root, on, pr) {
 
 /** Everything the fix changed against the PR's commit, new files included. */
 export async function worktreeDiff(path, on) {
-  await git(["add", "--intent-to-add", "--all"], { cwd: path, on });
-  return (await git(["diff", "--no-color", "HEAD"], { cwd: path, on })) ?? "";
+  await readGit(["add", "--intent-to-add", "--all"], { cwd: path, on });
+  return readGit(["diff", "--no-color", "HEAD"], { cwd: path, on });
 }
 
 /**

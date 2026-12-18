@@ -3,6 +3,13 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, checking, nextCommand } from "herdr";
 import { POLL_MS, createRadioState, pollRadio } from "./radio.js";
 
+function radioVisible(node) {
+  if (!node || node.hidden) return false;
+  if (node.content?.mod === "my-tabs" || node.content?.mod === "mission-tui") return true;
+  return (node.children ?? []).some(child =>
+    (node.type !== "stack" || child.id === node.active) && radioVisible(child));
+}
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -39,8 +46,9 @@ export default class Tabs extends View {
     this.radio = createRadioState();
     if (!checking()) {
       setShared("radio.owner", { active: this.showRadio });
-      cx.timer.every(POLL_MS, (cx) => { if (this.showRadio) pollRadio(this.radio, cx); });
-      if (this.showRadio) pollRadio(this.radio, cx);
+      const poll = (cx) => { if (this.showRadio && window()?.visible !== false && radioVisible(layout())) pollRadio(this.radio, cx); };
+      cx.timer.every(POLL_MS, poll);
+      poll(cx);
       cx.spawn(async (cx) => {
         for (;;) {
           const cmd = await nextCommand();
@@ -48,7 +56,7 @@ export default class Tabs extends View {
             this.showRadio = !this.showRadio;
             try { localStorage.setItem("radio_visible", String(this.showRadio)); } catch {}
             setShared("radio.owner", { active: this.showRadio });
-            if (this.showRadio) pollRadio(this.radio, cx);
+            poll(cx);
             cx.notify();
           }
         }

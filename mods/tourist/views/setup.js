@@ -153,10 +153,6 @@ export function setupView(v, t) {
   if (!g.root) return v_flex().id("setup").flex_1().min_h(0).p(SIZE.framePad).items_center()
     .child(v_flex().w_full().max_w(MAX_W).gap(16).child(head)
       .child(emptyCard(t, h_flex().gap(10).items_center().child(spinner(t).text_size(16)).child("Finding the repo and agents…"))));
-  // LOCAL: opened on a PR with a depth (the status bar's Tour button): no list while it's found.
-  if (v.autoOpening) return v_flex().id("setup").flex_1().min_h(0).p(SIZE.framePad).items_center()
-    .child(v_flex().w_full().max_w(MAX_W).gap(16).child(head)
-      .child(emptyCard(t, h_flex().gap(10).items_center().child(spinner(t).text_size(16)).child(`Opening a quick summary of PR #${v.autoOpening}…`))));
 
   // A click works like moving there and pressing enter.
   const click = (i) => (_e, cx) => { v.leaveBox(); v.cursor = i; v.pick(cx); cx.notify(); };
@@ -196,13 +192,15 @@ export function setupView(v, t) {
         .child(`${p.changedFiles} ${p.changedFiles === 1 ? "file" : "files"}`)
         .child(div().font_family(mono).text_color(t.ansi2).child(`+${p.additions}`))
         .child(div().font_family(mono).text_color(t.ansi1).child(`−${p.deletions}`));
-      return choiceCard(t, `pr-${p.number}`, i < 9 ? String(i + 1) : "·", label, hint, v.cursor === i, click(i));
+      const checking = v.sinceLoading?.number === p.number;
+      const progress = checking ? h_flex().gap(7).items_center().text_color(t.accent)
+        .child(spinner(t)).child("Checking your last review…  Esc to cancel") : hint;
+      return choiceCard(t, `pr-${p.number}`, i < 9 ? String(i + 1) : "·", label, progress, v.cursor === i, click(i));
     });
     if (v.prsError) rows = [emptyCard(t, v.prsError, { error: true })];
     else if (!v.prs) rows = [emptyCard(t, h_flex().gap(10).items_center().child(spinner(t)).child("Loading open pull requests…"))];
     else if (prs.length === 0) rows = [emptyCard(t, "No open pull requests in this repo.")];
-    if (v.sinceLoading) rows.push(emptyCard(t, h_flex().gap(10).items_center().child(spinner(t)).child(`Checking your last review of #${v.prNumber}…`)));
-    help = [["j/k", "move"], ["1-9", "pick"], ["enter", "next"], ["esc", "back"]];
+    help = [["j/k", "move"], ["1-9", "select"], ["enter", "next"], ["esc", v.sinceLoading ? "cancel lookup" : "back"]];
   } else if (v.step === "pass") {
     heading = "What to review";
     summary = contextCard(v, t, mono);
