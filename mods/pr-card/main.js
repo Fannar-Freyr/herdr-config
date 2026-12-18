@@ -4,6 +4,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, props, theme, closeOverlay, shared, setShared, settings } from "herdr";
+import { checkState } from "./checks.js";
+import { freshness, threadTip } from "./freshness.js";
 
 const FIELDS = "additions,deletions,changedFiles,headRefName,baseRefName,latestReviews,reviewRequests,statusCheckRollup,labels,comments,body,createdAt,headRefOid,mergeable,mergeStateStatus,reviews,isDraft,reviewDecision,state";
 const KEEP = 60000;
@@ -13,14 +15,6 @@ const pending = new Map();
 function ago(sec) {
   const s = Math.max(0, Date.now() / 1000 - sec);
   return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
-}
-
-// A check's state, from a CheckRun (status, conclusion) or a StatusContext (state).
-function checkState(c) {
-  const v = (c.conclusion || c.state || c.status || "").toUpperCase();
-  if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(v)) return "pass";
-  if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(v)) return "fail";
-  return "running";
 }
 
 // The description's first prose lines: no headings, comments, images or template boilerplate.
@@ -72,46 +66,53 @@ function readiness(pr, d) {
   if (pr.unresolved) return "Open threads";
   if (pr.checks === "fail" || d.mergeStateStatus === "UNSTABLE") return "Checks failed";
   if (pr.checks === "running") return "Checks pending";
+  if (pr.incomplete) return "Thread count incomplete";
   return d.mergeable === "MERGEABLE" && d.mergeStateStatus === "CLEAN" ? "Ready to merge" : "Readiness unknown";
 }
 
 export default class PrCard extends View {
-  init(_p, cx) {
-    const { pr, on } = props() ?? {};
-    this.d = null; this.error = null;
-    if (!pr?.url) return;
+  sync(pr, on, cx) {
     const key = JSON.stringify([on ?? null, pr.url]);
-    const revision = JSON.stringify([pr.viewer, pr.oid, pr.updated, pr.checks, pr.review, pr.reviewing, pr.unresolved]);
+    const revision = JSON.stringify([pr.viewer, pr.oid, pr.updated, pr.checks, pr.review, pr.reviewing, pr.unresolved, pr.incomplete, shared("prs.refresh")]);
+    if (this.revision === revision) return;
+    this.releaseRequest();
+    this.revision = revision;
+    this.error = null;
+    if (this.d && this.d.headRefOid !== pr.oid) { this.d = null; this.at = null; }
     const ttl = pr.checks === "running" || pr.reviewing ? 15000 : KEEP;
     const hit = cache.get(key);
     if (hit?.revision === revision) {
-      this.d = hit.data; this.cached = true;
+      this.d = hit.data; this.cached = true; this.at = hit.at;
       if (Date.now() - hit.at < ttl) return;
     }
     cx.spawn(async (cx) => {
+      await cx.sleep(0);
       // A popup's tasks die with it. Wait on the owner, not on its promise.
-      while (pending.get(key)?.revision === revision) await cx.sleep(40);
+      while (this.revision === revision && pending.get(key)?.revision === revision) await cx.sleep(40);
+      if (this.revision !== revision) return;
       const ready = cache.get(key);
       if (ready?.revision === revision && Date.now() - ready.at < ttl) {
-        this.d = ready.data;
+        this.d = ready.data; this.at = ready.at;
         cx.notify();
         return;
       }
       const request = this.request = { key, revision };
       pending.set(key, request);
       try {
-        this.d = await load(pr, on);
-        if (this.d.reviewed !== undefined) {
+        const data = await load(pr, on);
+        if (this.revision !== revision) return;
+        this.d = data; this.at = Date.now();
+        if (data.reviewed !== undefined) {
           cx.notify();
-          this.d.since = await sinceReview(pr, this.d, on);
+          data.since = await sinceReview(pr, data, on);
         }
         if (pending.get(key) === request) {
           cache.delete(key);
-          cache.set(key, { at: Date.now(), revision, data: this.d });
+          cache.set(key, { at: this.at, revision, data });
           if (cache.size > 32) cache.delete(cache.keys().next().value);
         }
-      } catch (e) { this.error = String(e?.message ?? e); }
-      finally { this.releaseRequest(); }
+      } catch (e) { if (this.revision === revision) this.error = String(e?.message ?? e); }
+      finally { if (this.request === request) this.releaseRequest(); }
       cx.notify();
     });
   }
@@ -200,12 +201,20 @@ export default class PrCard extends View {
       .child(h_flex().gap(8).text_size(11).children(words)).children(failed));
   }
 
-  render() {
-    const t = theme(), { pr } = props() ?? {};
-    if (!pr) return div();
+  render(cx) {
+    const t = theme(), { pr: original, on, at, stale } = props() ?? {};
+    if (!original?.url) return div();
+    const inbox = shared("git-panel.prs");
+    const latest = inbox && inbox.on === (on ?? null) && inbox.at >= at;
+    const row = latest && inbox.items?.[`${original.repo}#${original.number}`];
+    const pr = row?.url === original.url ? { ...original, ...row } : original;
+    this.sync(pr, on, cx);
+    const list = freshness(latest ? inbox.at : at, latest ? inbox.stale : stale);
+    const details = freshness(this.at, this.error);
+    const outdated = list.stale || details.stale || (latest && !row);
     const d = this.d;
     const decision = { APPROVED: ["Approved", t.ansi2], CHANGES_REQUESTED: ["Changes requested", t.ansi1], REVIEW_REQUIRED: ["Review required", t.muted] }[d ? d.reviewDecision : pr.review];
-    const ready = d && readiness(pr, d);
+    const ready = d && (outdated ? "Stale" : readiness(pr, d));
     const text = d && excerpt(d.body);
     const reviews = d && this.reviews(t), checks = d && this.checks(t);
     return v_flex().id("pr-card").w(360).p(14)
@@ -214,7 +223,9 @@ export default class PrCard extends View {
         .child(svg(`mods/git-panel/${pr.draft ? "pr-draft" : "pr-open"}.svg`).size(16).mt(1).flex_none().text_color(pr.draft ? t.dim : t.ansi2))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().font_semibold().child(pr.title))
-          .child(div().text_size(11).text_color(t.dim).child(`${pr.repo} #${pr.number} · ${pr.author} · updated ${ago(pr.updated)}`))))
+          .child(div().text_size(11).text_color(t.dim).child(`${pr.repo} #${pr.number} · ${pr.author} · updated ${ago(pr.updated)}`))
+          .child(div().text_size(11).text_color(outdated ? t.ansi3 : t.dim)
+            .child(`Inbox ${list.time} · Details ${details.time}${outdated ? " · Stale" : ""}`))))
       .child(h_flex().flex_wrap().gap(5)
         .child(this.pill(t, ready ?? (pr.draft ? "Draft" : "Open"), ready === "Ready to merge" ? t.ansi2 : ready === "Conflicts" ? t.ansi1 : t.muted))
         .when(Boolean(decision && decision[0] !== ready), (e) => e.child(this.pill(t, decision[0], decision[1])))
@@ -224,7 +235,7 @@ export default class PrCard extends View {
           .child(div().child(d.mergeable === "MERGEABLE" ? "No conflicts" : d.mergeable === "CONFLICTING" ? "Conflicting" : "Conflicts unknown"))
           .when(d.headRefOid === pr.oid, (el) => el
             .child(div().child(`CI: ${pr.checks ?? "no checks"}`))
-            .child(div().child(`${pr.unresolved} open thread${pr.unresolved === 1 ? "" : "s"}`))))
+            .child(div().child(threadTip(pr)))))
         .when(Boolean(d.since || d.reviewed !== undefined), (e) => e.child(div().text_size(11.5).text_color(t.accent)
           .child(d.since ?? "Comparing with your review…")))
         .child(h_flex().gap(6).items_center().text_size(11).min_w(0)

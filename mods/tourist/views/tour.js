@@ -128,12 +128,9 @@ export function tourView(v, t) {
     .child(button(t, "askbtn", "Ask", v.keyOf("ask", "a"), free, (_e, cx) => { v.startAsking(cx); cx.notify(); }))
     .when(Boolean(v.pr), el => el.child(button(t, "review", v.comments.length ? `Post review (${v.comments.length})` : "Review", v.keyOf("review", "p"),
       v.comments.length > 0 || !v.pr.mine, (_e, cx) => { v.startReview(cx); cx.notify(); })))
-    // A ticket's tour sends the comments to the ticket's agent instead of fixing them here.
+    // A ticket's tour sends the comments to the ticket's agent.
     .when(Boolean(v.ticketTour()), el => el.child(button(t, "changes", `Request changes (${v.comments.length})`, "g",
       v.comments.length > 0 && free && !v.ticketWaiting, (_e, cx) => { v.requestChanges(cx); cx.notify(); })))
-    .when(Boolean(v.pr?.mine) && !v.ticketTour(), el => el.child(button(t, "fix",
-      v.fix?.phase === "running" ? "Fixing…" : v.fix && v.fix.phase !== "pushed" ? "View fix" : `Fix ${v.comments.length} comment${v.comments.length === 1 ? "" : "s"}`,
-      v.keyOf("fix", "f"), Boolean(v.fix && v.fix.phase !== "pushed") || (v.comments.length > 0 && free), (_e, cx) => { v.startFix(cx); cx.notify(); })))
     .when(Boolean(v.pr), el => el.child(button(t, "checks", "Checks", v.keyOf("checks", "c"), true, (_e, cx) => { v.openChecks(cx); cx.notify(); })))
     .when(Boolean(v.pr?.mine), el => el.child(button(t, "merge", "Merge", v.keyOf("merge", "m"), true, (_e, cx) => { v.startMerge(cx); cx.notify(); })))
     .child(button(t, "layout", v.isSplit() ? "Stacked" : "Split", v.keyOf("split", "s"), true, (_e, cx) => { v.toggleSplit(); cx.notify(); }))
@@ -162,7 +159,7 @@ export function tourView(v, t) {
       .child(resizable_panel().size_range(80).child(textSide));
   return v_flex().flex_1().min_h(0).child(header)
     .when(Boolean(plan.outdated || plan.fitError), el => el.child(h_flex().px(14).py(5).gap(10).items_center().bg(t.raised)
-      .child(div().flex_1().text_color(t.ansi3).child(plan.outdated ? "This summary and its notes predate the pushed fix." : `Ticket fit unavailable: ${plan.fitError}`))
+      .child(div().flex_1().text_color(t.ansi3).child(plan.outdated ? "This summary and its notes are out of date." : `Ticket fit unavailable: ${plan.fitError}`))
       .child(button(t, "regenerate", "Regenerate", v.keyOf("replan", "r"), !v.busy, (_e, cx) => { v.replan(cx); cx.notify(); }))))
     .when(Boolean(v.threadsError), el => el.child(h_flex().px(14).py(5).gap(10).items_center()
       .child(div().flex_1().text_color(t.ansi3).child("Review threads may be incomplete."))

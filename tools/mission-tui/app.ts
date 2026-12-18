@@ -38,6 +38,7 @@ interface AgentEntry {
 
 interface BridgeState {
   ts: number;
+  copilot: boolean;
   dark: boolean;
   theme: ThemePalette;
   agents: {
@@ -76,13 +77,14 @@ const DEFAULT_THEME: ThemePalette = {
 
 const STATE_PATH =
   process.env.HERDR_MISSION_STATE ||
-  "/mnt/c/Users/fannar.kristinsson/.config/herdr-app/data/mission-tui.json";
+  path.resolve(import.meta.dirname, "../../data/mission-tui.json");
 const COPILOT_DIR = path.join(os.homedir(), ".copilot", "session-state");
 
 // ---- Live data readers ------------------------------------------------------
 
 let state: BridgeState = {
   ts: 0,
+  copilot: false,
   dark: true,
   theme: { ...DEFAULT_THEME },
   agents: { working: 0, blocked: 0, done: 0, idle: 0, total: 0, list: [] },
@@ -110,6 +112,7 @@ function pollBridge() {
     lastRadioSeq = nextSeq;
     state = {
       ts: raw.ts ?? Date.now(),
+      copilot: raw.copilot === true,
       dark: raw.dark !== false,
       theme: { ...DEFAULT_THEME, ...(raw.theme ?? {}) },
       agents: raw.agents ?? state.agents,
@@ -2273,7 +2276,7 @@ function view(frame: Frame) {
   if (now - lastPoll >= 450) {
     lastPoll = now;
     pollBridge();
-    pollCopilot();
+    if (state.copilot) pollCopilot();
   }
 
   const dtSec = Math.min(0.1, frame.delta / 1000);

@@ -113,7 +113,7 @@ export async function loadPR(root, on, number, onMetadata = null) {
     mergeBase = await merge();
   }
   if (!mergeBase) throw new Error(`Could not find where PR #${p.number} left ${p.baseRefName}.`);
-  // Yours when gh's signed-in account wrote it. Unknown counts as someone else's, so a fix is never offered by mistake.
+  // Yours when gh's signed-in account wrote it. Unknown counts as someone else's.
   const me = await meP;
   const author = p.author?.login ?? "";
   return {

@@ -1,4 +1,3 @@
-// Markdown list continuation, copied from file-editor/edit.js (`continued`).
 // Enter was pressed in a list: `before` is the text it was pressed in, `text` what it left, with
 // the cursor at `cursor`. Returns the edit that goes on with the list (the next number, an empty
 // box), or that ends it when the item was empty; null when the line was not a list item.

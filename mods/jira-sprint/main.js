@@ -2,6 +2,8 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
 import { spaces, theme, settings, run, openOverlay, checking, layout, panes, focused, shared, setShared, window as app, appHome, readTextFile } from "herdr";
 import { fetchSite, fetchSprint, fetchActiveSprintName, fetchDetail, relativeTime } from "./jira.js";
+import { threadCount, threadTip } from "./freshness.js";
+import { machine } from "./machine.js";
 
 const POLL = 120000;
 
@@ -71,8 +73,14 @@ export default class JiraSprint extends View {
     this.detailError = null;
     this.detailLoading = new Set();
     if (checking()) return;
-    this.poll(cx);
-    cx.timer.every(5000, (cx) => this.poll(cx));
+    cx.spawn(async cx => {
+      this.config = await machine();
+      if (this.config.jira) {
+        this.poll(cx);
+        cx.timer.every(5000, (cx) => this.poll(cx));
+      }
+      cx.notify();
+    });
   }
 
   poll(cx) {
@@ -80,10 +88,12 @@ export default class JiraSprint extends View {
   }
 
   async loadLocal() {
+    this.local = {};
     try {
       const raw = await readTextFile(`${appHome()}/mods/jira-sprint/local.json`);
-      if (raw) this.local = JSON.parse(raw);
+      if (raw) this.local = { ...JSON.parse(raw) };
     } catch {}
+    if (this.config.worktreeRepo !== undefined) this.local.worktreeRepo = this.config.worktreeRepo;
   }
 
   shows() {
@@ -208,12 +218,12 @@ export default class JiraSprint extends View {
       return h_flex().id(`jira-pr-${key}-${id}`).h(20).flex_none().px(5).gap(5).items_center().rounded(4)
         .bg(tint(t.foreground, 0.05)).text_size(10.5).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.accent))
-        .tooltip(`${id} · ${pr.branch ?? ""} · CI: ${pr.checks ?? "no checks"} · Unresolved threads: ${pr.unresolved}`)
+        .tooltip(`${id} · ${pr.branch ?? ""} · CI: ${pr.checks ?? "no checks"} · ${threadTip(pr)}`)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(pr.url); })
         .child(svg(GIT_ICON(pr.draft ? "pr-draft" : "pr-open")).size(12).flex_none().text_color(pr.draft ? t.dim : t.ansi2))
         .child(div().flex_1().min_w(0).truncate().child(id.slice(id.indexOf("/") + 1)))
-        .when(pr.unresolved > 0, (el) => el.child(svg(GIT_ICON("comment")).size(11)).child(String(pr.unresolved)))
+        .when(pr.unresolved > 0 || pr.incomplete, (el) => el.child(svg(GIT_ICON("comment")).size(11)).child(threadCount(pr)))
         .when(Boolean(ci), (el) => el.child(div().size(7).flex_none().rounded_full().bg(ci)));
     });
   }
@@ -344,6 +354,8 @@ export default class JiraSprint extends View {
   }
 
   render(cx) {
+    if (!checking() && !this.config?.jira) return div().p(10).text_size(12).text_color(theme().muted)
+      .child(this.config ? this.config.error ?? "Jira is disabled in machine.local.json" : "");
     if (!checking() && !this.loading && !this.refreshQueued && Date.now() >= this.nextAt && app()?.visible !== false) {
       this.refreshQueued = true;
       cx.timer.after(0, (cx) => { this.refreshQueued = false; this.poll(cx); });

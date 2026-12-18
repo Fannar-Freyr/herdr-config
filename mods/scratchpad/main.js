@@ -1,32 +1,9 @@
+import { continued } from "./lists.js";
 import { View, div } from "gpui-kit";
 import { EditorState, Editor } from "gpui-base";
 import { focused, panes, theme, settings, checking, nextCommand, run, shared, setShared } from "herdr";
 
 const KEY = (id) => `notes:${id || "_global"}`;
-
-// Obsidian-style Markdown list continuation on Enter:
-// continues "- ", "* ", "+ ", "- [ ] ", and "1. " when the line has text;
-// clears the marker and exits the list when Enter is pressed on an empty list item.
-function continued(before, text, cursor) {
-  const typed = text.length - before.length;
-  if (typed < 1 || cursor < typed) return null;
-  const at = cursor - typed;
-  const broke = /^(\r?\n)([ \t]*)$/.exec(text.slice(at, cursor));
-  if (!broke || text.slice(cursor) !== before.slice(at)) return null;
-  const start = text.lastIndexOf("\n", at - 1) + 1;
-  const m = /^([ \t]*)([-*+]|\d+[.)])( \[[ xX]\])?(?: (.*)|)$/.exec(text.slice(start, at));
-  if (!m) return null;
-  const [, indent, marker, box, rest = ""] = m;
-  const after = text[cursor];
-  if (!rest.trim() && (after === undefined || after === "\n" || after === "\r")) {
-    return { range: { start, end: cursor }, insert: "", select: { start, end: start } };
-  }
-  const number = /^(\d+)([.)])$/.exec(marker);
-  const nextMarker = number ? `${Number(number[1]) + 1}${number[2]}` : marker;
-  const lead = `${indent}${nextMarker}${box ? " [ ]" : ""} `;
-  const from = at + broke[1].length;
-  return { range: { start: from, end: cursor }, insert: lead, select: { start: from + lead.length, end: from + lead.length } };
-}
 
 export default class Scratchpad extends View {
   init(_props, cx) {

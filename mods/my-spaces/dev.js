@@ -1,11 +1,7 @@
-// Dev servers on space rows: the same servers as mods/ports (a hidden core terminal labelled
-// devserver=<worktree top>, devserver.url once its URL is found), started and stopped from the
-// sidebar. Mods can't import across folders, so this is a copy of ports' logic; keep the two
-// in step (labels, START, WATCH, BEHIND, PULL).
-import { terminals, exec, hc, checking } from "herdr";
+// Shared with Ports via tools/sync-mods.mjs. Core labels survive closing either view.
+import { terminals, exec, hc, checking, readTextFile, shared, setShared, window } from "herdr";
 
 export const LABEL = "devserver";
-const START = `if grep -q '"start"[[:space:]]*:' package.json 2>/dev/null; then exec bun run start; else exec bun run dev; fi`;
 const WATCH = `PATH="$HOME/.local/bin:$PATH"; a=$1; prev=$2
 for i in $(seq 1 200); do
   out=$(hc read "$a" --lines 400 2>/dev/null) || exit 0
@@ -14,9 +10,7 @@ for i in $(seq 1 200); do
   if [ "$last" != "$prev" ] && { [ -n "$prev" ] || printf '%s' "$last" | grep -qiE '(\\(y/n\\)|\\?)[[:space:]]*:?$'; }; then printf '%s' "$out"; exit 0; fi
   sleep 0.3
 done`;
-// Per worktree top: the package.json script ▶ would run there (start, else dev, else empty).
-const SCRIPT = `for d; do s=; for k in start dev; do grep -q "\\"$k\\"[[:space:]]*:" "$d/package.json" 2>/dev/null && { s=$k; break; }; done; printf '%s\\n' "$s"; done`;
-const BEHIND = `git fetch -q 2>/dev/null; git rev-list --count HEAD..@{u} 2>/dev/null || echo 0`;
+const BEHIND = `git fetch -q && git rev-list --count HEAD..@{u}`;
 const PULL = `export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
 old=$(git rev-parse HEAD) || exit 1
 git pull --ff-only -q 2>&1 || exit 1
@@ -33,9 +27,7 @@ function pick(text) {
 }
 
 // Shared by every copy of the module.
-const scripts = new Map(); // key → "start" | "dev" | null
-const learning = new Set();
-const retryAt = new Map(); // key → when a failed check may run again
+const scripts = new Map();
 const starting = new Set(); // keys
 const errors = new Map(); // key → text
 const busy = new Map(); // key → "fetching" | "pulling"
@@ -43,26 +35,39 @@ const behind = new Map(); // key → commits behind upstream (asking to pull)
 const seeking = new Set(); // addrs
 const question = new Map(); // addr → the question its start script stopped on
 
-// Which script ▶ runs in `top`; undefined while unknown (asked once per top).
+export function place(s, ps) {
+  const tabs = new Set((s.tabs ?? []).map(t => t.id));
+  return ps.find(p => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+}
+
+export function refresh() { setShared("dev.refresh", Date.now()); }
+
+export function invalidate(top, on) { scripts.delete(key(top, on)); }
+
+async function detect(top, on) {
+  const text = await readTextFile(`${top}/package.json`, { on });
+  if (text == null) return null;
+  const scripts = JSON.parse(text)?.scripts;
+  return ["start", "dev"].find(name => typeof scripts?.[name] === "string" && scripts[name].trim()) ?? null;
+}
+
+// A short lease also recovers when a pane closes mid-read. Only visible rows revalidate.
 export function script(top, on, cx) {
-  const k = key(top, on);
-  if (scripts.has(k)) return scripts.get(k);
-  if (top.startsWith("/mnt/")) { scripts.set(k, null); return null; }
-  if (!learning.has(k) && !checking() && Date.now() >= (retryAt.get(k) ?? 0)) {
-    learning.add(k);
-    cx.spawn(async (cx) => {
-      // Only a clean answer is kept: a failed check (timeout, busy machine) asks again later
-      // instead of hiding ▶ for good.
-      try {
-        const r = await exec("sh", ["-c", SCRIPT, "sh", top], { on, timeout: 15000 });
-        if (r.code === 0) { scripts.set(k, r.stdout.trim() || null); retryAt.delete(k); }
-        else retryAt.set(k, Date.now() + 10000);
-      } catch { retryAt.set(k, Date.now() + 10000); }
-      learning.delete(k);
-      cx.notify();
-    });
-  }
-  return undefined;
+  if (top.startsWith("/mnt/")) return null;
+  const k = key(top, on), old = scripts.get(k), generation = shared("dev.refresh");
+  if (checking() || window()?.visible === false || (old && old.generation === generation && old.until > Date.now())) return old?.value;
+  const entry = { generation, value: old?.value, until: Date.now() + 30000 };
+  scripts.set(k, entry);
+  cx.spawn(async cx => {
+    await cx.sleep(0);
+    try { entry.value = await detect(top, on); }
+    catch (e) {
+      if (e instanceof SyntaxError) entry.value = null;
+      entry.until = Date.now() + 10000;
+    }
+    if (scripts.get(k) === entry && entry.value !== old?.value) cx.notify();
+  });
+  return entry.value;
 }
 
 export function server(top, on) {
@@ -90,10 +95,14 @@ export function start(top, on, cx) {
   const k = key(top, on);
   starting.add(k); errors.delete(k); cx.notify();
   cx.spawn(async (cx) => {
-    for (const t of terminals()) if (t.labels?.[LABEL] === top && mine(t.address, on) && t.state !== "live") await hc(["rm", t.address]).catch(() => {});
     try {
+      // A pull or checkout may have changed scripts since the button was drawn.
+      invalidate(top, on);
+      const name = await detect(top, on);
+      if (!name) throw new Error("No start or dev script");
+      for (const t of terminals()) if (t.labels?.[LABEL] === top && mine(t.address, on) && t.state !== "live") await hc(["rm", t.address]).catch(() => {});
       const r = await hc(["run", "--bg", "--no-parent", "--outlive-parent", "--json", ...(on ? ["--on", on] : []),
-        "--cwd", top, "--label", `${LABEL}=${top}`, "--", "bash", "-ic", START]);
+        "--cwd", top, "--label", `${LABEL}=${top}`, "--", "bash", "-ic", `exec bun run ${name}`]);
       const addr = r.code === 0 ? JSON.parse(r.stdout).address : null;
       if (!addr) errors.set(k, (r.stderr || r.stdout).trim().split("\n").pop() || "could not start");
       else seek(addr, on, cx);
@@ -107,10 +116,13 @@ export function startMain(top, on, cx) {
   const k = key(top, on);
   busy.set(k, "fetching"); errors.delete(k); cx.notify();
   cx.spawn(async (cx) => {
-    let n = 0;
-    try { n = parseInt((await exec("sh", ["-c", BEHIND], { cwd: top, on, timeout: 30000 })).stdout.trim(), 10) || 0; } catch {}
+    let n = "unknown";
+    try {
+      const r = await exec("sh", ["-c", BEHIND], { cwd: top, on, timeout: 30000 });
+      if (r.code === 0 && /^\d+$/.test(r.stdout.trim())) n = Number(r.stdout.trim());
+    } catch { /* ask before starting offline */ }
     busy.delete(k);
-    if (n > 0) { behind.set(k, n); cx.notify(); } else start(top, on, cx);
+    if (n !== 0) { behind.set(k, n); cx.notify(); } else start(top, on, cx);
   });
 }
 
@@ -129,6 +141,7 @@ export function pull(top, on, cx) {
 }
 
 export function skipPull(top, on, cx) { behind.delete(key(top, on)); start(top, on, cx); }
+export function cancelStart(top, on, cx) { behind.delete(key(top, on)); cx.notify(); }
 
 export function stop(addr, cx) {
   cx.spawn(async (cx) => {

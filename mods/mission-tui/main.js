@@ -1,11 +1,14 @@
 import * as fs from "fs/promises";
 import { View, div } from "gpui-kit";
+import { machine } from "./machine.js";
 import {
   agents,
   appHome,
   checking,
+  exec,
   hc,
   layout,
+  notify,
   run,
   settings,
   shared,
@@ -17,8 +20,19 @@ const WIDGET_LABEL = "herdr.widget";
 const WIDGET_VALUE = "mission-tui";
 const PARENT_BLOCK_ID = "mission-tui";
 const TERM_BLOCK_ID = "mission-tui-term";
-const NODE_BIN = "/home/fannar/.nvm/versions/node/v24.21.0/bin/node";
-const APP_SCRIPT = "/mnt/c/Users/fannar.kristinsson/.config/herdr-app/tools/mission-tui/app.ts";
+
+async function launch(node) {
+  let dir = appHome();
+  if (settings()?.wsl && /^[A-Za-z]:/.test(dir)) {
+    const result = await exec("wslpath", ["-u", dir.replace(/\\/g, "/")], { timeout: 5000 });
+    if (result.code || !result.stdout.trim()) throw Error("Cannot locate Mission TUI in WSL");
+    dir = result.stdout.trim();
+  }
+  return hc([
+    "run", "--json", "--label", `${WIDGET_LABEL}=${WIDGET_VALUE}`,
+    "--", node, `${dir}/tools/mission-tui/app.ts`,
+  ]);
+}
 
 function findBlock(node, id) {
   if (!node || typeof node !== "object") return null;
@@ -32,7 +46,7 @@ function findBlock(node, id) {
   return null;
 }
 
-function buildSnapshot() {
+function buildSnapshot(config) {
   const t = theme();
   const agList = agents() ?? [];
   let working = 0, blocked = 0, done = 0, idle = 0;
@@ -62,7 +76,7 @@ function buildSnapshot() {
     }
   }
 
-  const jiraRaw = shared("jira.summary");
+  const jiraRaw = config.jira ? shared("jira.summary") : null;
   const jira = jiraRaw && typeof jiraRaw === "object"
     ? {
         total: Number(jiraRaw.total) || 0,
@@ -80,6 +94,7 @@ function buildSnapshot() {
   };
 
   return {
+    copilot: config.agent === "copilot",
     dark: settings()?.dark !== false,
     theme: {
       background: t.background,
@@ -115,18 +130,22 @@ export default class MissionTui extends View {
     this.width = 262;
     this.addr = null;
     if (checking()) return;
-    this.ensureTerminal(cx);
-    this.syncState(cx);
-    cx.timer.every(1500, (cx) => {
+    cx.spawn(async cx => {
+      this.config = await machine();
+      if (this.config.error) return notify({ title: "Mission TUI", body: this.config.error, level: "error" });
       this.ensureTerminal(cx);
       this.syncState(cx);
+      cx.timer.every(1500, (cx) => {
+        this.ensureTerminal(cx);
+        this.syncState(cx);
+      });
     });
   }
 
   findRunning() {
     const all = terminals() ?? [];
     for (const t of all) {
-      if (t?.labels?.[WIDGET_LABEL] === WIDGET_VALUE) return t.address;
+      if (t?.state === "live" && t.labels?.[WIDGET_LABEL] === WIDGET_VALUE && t.address && !t.address.includes("/")) return t.address;
     }
     return null;
   }
@@ -160,11 +179,7 @@ export default class MissionTui extends View {
     cx.spawn(async (cx) => {
       cx.notify();
       try {
-        const res = await hc([
-          "run", "--json",
-          "--label", `${WIDGET_LABEL}=${WIDGET_VALUE}`,
-          "--", NODE_BIN, APP_SCRIPT,
-        ]);
+        const res = await launch(this.config.node);
         const text = typeof res === "string" ? res : res?.stdout ?? "";
         const parsed = JSON.parse(text);
         const addr = parsed?.address ?? parsed?.id ?? null;
@@ -192,17 +207,13 @@ export default class MissionTui extends View {
 
   restart(cx) {
     if (this.spawning) return;
-    const old = this.findRunning() ?? this.addr;
+    const old = this.findRunning();
     this.spawning = true;
     cx.spawn(async (cx) => {
       cx.notify();
       try {
         // Spawn and bind the replacement FIRST so Herdr never prunes mission-tui-term.
-        const res = await hc([
-          "run", "--json",
-          "--label", `${WIDGET_LABEL}=${WIDGET_VALUE}`,
-          "--", NODE_BIN, APP_SCRIPT,
-        ]);
+        const res = await launch(this.config.node);
         const text = typeof res === "string" ? res : res?.stdout ?? "";
         const parsed = JSON.parse(text);
         const addr = parsed?.address ?? parsed?.id ?? null;
@@ -210,7 +221,7 @@ export default class MissionTui extends View {
           this.addr = addr;
           this.bindBlock(addr);
         }
-        if (old && old !== addr) await hc(["kill", old]).catch(() => {});
+        if (addr && old && old !== addr) await hc(["kill", old]).catch(() => {});
       } catch { /* user can click restart */ }
       finally {
         this.spawning = false;
@@ -220,8 +231,8 @@ export default class MissionTui extends View {
   }
 
   syncState(cx) {
-    if (checking()) return;
-    const snap = buildSnapshot();
+    if (checking() || !this.config?.node) return;
+    const snap = buildSnapshot(this.config);
     const json = JSON.stringify(snap);
     const now = Date.now();
     if (json === this.lastJson || now - this.lastWriteAt < 250) return;

@@ -1,0 +1,10 @@
+{
+  "profile": "home",
+  "layout": "local-home",
+  "agent": "pi",
+  "jira": false,
+  "aiUsage": false,
+  "reviewTeams": [],
+  "ciRepo": null,
+  "node": "node"
+}

@@ -2,9 +2,11 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, theme, run, window, keys, focused, panes, agents, exec, nextCommand, settings, shared, setShared, layout, checking } from "herdr";
 import { AgentDirs } from "./agent-dirs.js";
+import { machine } from "./machine.js";
 import { AgentAlerts } from "./notify.js";
 import { SpaceLayouts } from "./space-layouts.js";
 import { PullRequest } from "./pr.js";
+import { freshness, threadCount, threadTip } from "./freshness.js";
 import { openPrompt } from "./prompt.js";
 import { Snail } from "./snail.js";
 
@@ -34,6 +36,10 @@ export default class WorkspaceStatus extends View {
     // Space layout profiles: asked for by the palette, the sidebar and my-worktree.
     this.layouts = new SpaceLayouts();
     if (checking()) return;
+    cx.spawn(async cx => {
+      this.jira = (await machine()).jira;
+      cx.notify();
+    });
     cx.timer.every(6000, (cx) => {
       if (window()?.visible === false) return;
       const at = this.where(cx);
@@ -46,6 +52,7 @@ export default class WorkspaceStatus extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "prompt") openPrompt(cx);
+        else if (c === "refresh-prs") setShared("prs.refresh", Date.now());
         else if (c === "notes") {
           const f = focused();
           if (!f?.pane) continue;
@@ -255,6 +262,7 @@ export default class WorkspaceStatus extends View {
   // `motion` (above).
   prChips(t) {
     const c = this.chip, p = c.data, open = p.state === "OPEN";
+    const fresh = freshness(p.success, p.stale);
     const look = !open ? (p.state === "MERGED" ? ["pr-merged", t.ansi5, "merged"] : ["pr-closed", t.ansi1, "closed"])
       : p.draft ? ["pr-draft", t.dim, "draft"] : ["pr-open", t.ansi2, "ready for review"];
     const ci = open ? p.ci : null;
@@ -284,13 +292,13 @@ export default class WorkspaceStatus extends View {
       .spring("top", { response: 420, damping: 0.62 }).transition("opacity", { duration: c.leaving ? 220 : 320, easing: "ease-out" })
       .gap(8).items_center().cursor_pointer().hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => cx.open_url(p.url))
-      .child(this.hop("pr-state", h_flex().id("pr-state").gap(4).items_center().text_color(look[1]).tooltip(`PR #${p.number}: ${look[2]}${p.stale ? " · Last refresh failed" : ""}`).child(icon(look[0])).child(div().text_color(t.muted).child(`#${p.number}`))))
+      .child(this.hop("pr-state", h_flex().id("pr-state").gap(4).items_center().text_color(look[1]).tooltip(`PR #${p.number}: ${look[2]}\n${fresh.tip}`).child(icon(look[0]))
+        .child(div().text_color(fresh.stale ? t.ansi3 : t.muted).child(`#${p.number}${fresh.stale ? " Stale" : ""}`))))
       .when(Boolean(ciDot), (el) => el.child(ciDot))
       .when(open && p.reviewing, (el) => el.child(this.hop("pr-copilot", div().id("pr-copilot").flex_none().tooltip("Copilot is reviewing")
         .child(icon("copilot").text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 })))))
-      .when(open && p.unresolved > 0, (el) => el.child(this.hop("pr-threads", h_flex().id("pr-threads").gap(4).items_center().text_color(t.foreground)
-        .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
-        .child(icon("comment")).child(String(p.unresolved)))))
+      .when(open && (p.unresolved > 0 || p.incomplete), (el) => el.child(this.hop("pr-threads", h_flex().id("pr-threads").gap(4).items_center().text_color(t.foreground)
+        .tooltip(threadTip(p)).child(icon("comment")).child(threadCount(p)))))
       // Its own button: the chips' click still opens GitHub.
       .when(open, (el) => el.child(div().id("pr-tour").flex_none().text_color(t.muted).hover((s) => s.text_color(t.accent))
         .tooltip("Tour this PR: a quick summary in Tourist")
@@ -322,7 +330,7 @@ export default class WorkspaceStatus extends View {
     const at = this.where();
     const g = this.current(at);
     const branch = this.branch(g);
-    const jira = shared("jira.summary");
+    const jira = this.jira ? shared("jira.summary") : null;
     const match = /(?:^|[^A-Z0-9])([A-Z][A-Z0-9_]*-\d+)(?![A-Z0-9])/i.exec(branch ?? "");
     const key = match?.[1].toUpperCase();
     const ticket = jira?.tickets?.[key];

@@ -5,7 +5,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, EditorState, Editor } from "gpui-base";
 import { continued } from "./lists.js";
-import { props, theme, settings, run, exec, focused, panes, notify, nextCommand, checking } from "herdr";
+import { props, theme, settings, run, exec, focused, panes, agents, shared, notify, nextCommand, checking } from "herdr";
 
 const local = (t) => t.split("/").pop();
 const machineOf = (t) => (t.includes("/") ? t.split("/")[0] : null);
@@ -58,6 +58,7 @@ export default class PromptEditor extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        if (!this.ownsFocus()) continue;
         if (c === "focus") this.focusSoon(cx);
         else if (c === "send") this.send(cx);
         else if (c === "cancel") this.leave();
@@ -71,25 +72,41 @@ export default class PromptEditor extends View {
 
   // After the pane itself has taken the keyboard.
   focusSoon(cx) {
-    cx.timer.after(30, () => this.state.focus());
+    cx.timer.after(30, () => { if (this.ownsFocus()) this.state.focus(); });
   }
 
-  // This copy's pane: the focused one when a key reached it, else this tab's prompt pane.
   pane() {
-    const f = focused();
-    const mine = panes().filter((p) => p.mod === "prompt-editor");
-    return mine.find((p) => p.pane === f?.pane)?.pane ?? (mine.length === 1 ? mine[0].pane : null);
+    const all = panes(), targets = shared("prompt.targets") ?? {};
+    const tab = all.find(p => p.terminal === this.target)?.tab;
+    const editors = all.filter(p => p.mod === "prompt-editor" && (!tab || p.tab === tab));
+    const mine = editors.filter(p => targets[p.pane]?.terminal === this.target);
+    if (mine.length === 1) return mine[0].pane;
+    // An editor restored from before target tracking can be identified only if unambiguous.
+    return tab && editors.length === 1 && !targets[editors[0].pane] ? editors[0].pane : null;
+  }
+
+  ownsFocus() {
+    const pane = this.pane();
+    return Boolean(pane && pane === focused()?.pane);
   }
 
   leave() {
     const pane = this.pane();
-    if (this.target) run("pane.focus", { terminal: this.target });
-    if (pane) run("pane.close", { pane });
+    if (!pane) return;
+    if (pane === focused()?.pane && this.target) run("pane.focus", { terminal: this.target });
+    run("pane.close", { pane });
   }
 
   send(cx) {
     const text = this.state.value().replace(/\s+$/, "");
     if (!text.trim() || this.sending || !this.target) return;
+    const f = focused();
+    const app = shared("prompt.targets")?.[f?.pane]?.app ?? "copilot";
+    const agent = agents().find(a => a.address === this.target && a.tab === f?.tab && a.app === app);
+    if (!this.ownsFocus() || !agent) {
+      notify({ title: "Prompt not sent", body: `Cannot verify ${this.target}. Draft kept.`, level: "warning" });
+      return;
+    }
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -97,6 +114,11 @@ export default class PromptEditor extends View {
         const r = await exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" -- "$1"', local(this.target), text],
           { on: machineOf(this.target), timeout: 20_000 });
         if (r.code) throw new Error(r.stderr.trim() || `exit ${r.code}`);
+        if (this.state.value().replace(/\s+$/, "") !== text) {
+          this.sending = false;
+          cx.notify();
+          return;
+        }
         localStorage.removeItem("draft");
         this.leave();
       } catch (e) {
@@ -121,6 +143,7 @@ export default class PromptEditor extends View {
     return v_flex().id("prompt").size_full().bg(t.background)
       .child(div().flex_1().min_h(0).px(6).pt(4).child(this.editor(t)))
       .child(h_flex().h(22).flex_none().px(10).gap(14).items_center().text_size(11).text_color(t.dim)
+        .child(div().text_color(t.accent).child(`To: ${this.target ?? "no agent"}`))
         .child(this.sending ? div().text_color(t.accent).child("Sending…") : hint("Ctrl+Enter", "send"))
         .child(hint("Esc", "close, keep draft")));
   }

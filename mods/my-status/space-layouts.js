@@ -31,7 +31,8 @@
 // `~/.copilot/session-state/<id>/inuse.<pid>.lock`, whose pid runs under the terminal's
 // foreground process (`hc get`).
 
-import { panes, spaces, focused, shared, setShared, exec, run, home, appHome, settings, readTextFile, writeTextFile, notify, checking, openOverlay } from "herdr";
+import { panes, spaces, focused, shared, setShared, exec, run, home, appHome, settings, readTextFile, writeTextFile, notify, checking, openOverlay, window } from "herdr";
+import { machine } from "./machine.js";
 
 export const REQUEST = "spaceLayouts.request";
 export const PROFILES = "spaceLayouts.profiles";
@@ -42,8 +43,10 @@ const file = () => `${appHome()}/space-layouts.json`;
 let exePath = null;
 async function exe() {
   if (exePath) return exePath;
+  const cfg = await machine();
+  if (cfg.herdrApp) return (exePath = cfg.herdrApp);
   const at = (profile) => `${profile}\\AppData\\Local\\Programs\\herdr-app\\herdr-app.exe`;
-  if (!settings()?.wsl) return (exePath = at(home()));
+  if (!settings()?.wsl) return (exePath = window()?.platform === "windows" ? at(home()) : "herdr-app");
   const win = at(appHome().replace(/[\\/]\.config[\\/]herdr-app[\\/]?$/, ""));
   const r = await exec("wslpath", ["-u", win.replace(/\\/g, "/")], { timeout: 5_000 });
   if (r.code !== 0 || !r.stdout.trim()) throw new Error(`Couldn't find herdr-app.exe: ${r.stderr.trim() || win}`);
@@ -103,13 +106,17 @@ async function copilotQuery(machine, mode, args) {
 // A copy of the profile whose Copilot shells resume `queue`'s sessions, in order.
 function withResumes(profile, queue) {
   const copy = JSON.parse(JSON.stringify(profile));
-  const left = [...queue];
+  const left = [...new Set(queue)], resumes = new Map();
   const walk = (n) => {
     if (!isLeaf(n)) return n.children.forEach(walk);
-    if (!n.mod && COPILOT.test(n.run ?? "") && left.length) n.run = `${n.run.trim()} --resume=${left.shift()}`;
+    if (!n.mod && COPILOT.test(n.run ?? "") && left.length) {
+      const id = left.shift();
+      resumes.set(n, id);
+      n.run = `${n.run.trim()} --resume=${id}`;
+    }
   };
   walk(copy);
-  return { profile: copy, left };
+  return { profile: copy, left, resumes };
 }
 
 // An app command through the CLI: unlike run(), it says what it made.
@@ -118,44 +125,32 @@ async function app(command, args = {}) {
   const text = r.stdout.replace(/\r/g, "").trim();
   let out;
   try { out = JSON.parse(text); } catch { throw new Error(`${command}: ${text || r.stderr.trim() || `exit ${r.code}`}`); }
-  if (out?.error) throw new Error(`${command}: ${out.error}`);
+  if (r.code || out?.error) throw new Error(`${command}: ${out?.error || r.stderr.trim() || `exit ${r.code}`}`);
   return out;
 }
 
-// Like app(), but through run(): starting herdr-app.exe costs ~0.5 s a call in WSL mode.
-// spaces() and panes() are live, so what a command made shows up there; app() if it doesn't.
-async function quick(command, args, cx) {
-  const tabsOf = () => new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
-  const terminalIn = (tab) => panes().find((p) => p.tab === tab && p.terminal)?.terminal;
-  let find;
-  if (command === "pane.split") {
-    const tab = panes().find((p) => p.pane === args.pane)?.tab;
-    const before = new Set(panes().map((p) => p.pane));
-    find = () => {
-      const p = panes().find((p) => p.tab === tab && !before.has(p.pane));
-      return p && (args.mod || p.terminal) ? { pane: p.pane, terminal: p.terminal } : null;
-    };
-  } else if (command === "tab.new" || command === "space.new") {
-    const before = tabsOf();
-    find = () => {
-      const tab = [...tabsOf()].find((t) => !before.has(t));
-      const terminal = tab && terminalIn(tab);
-      return terminal ? { tab, terminal } : null;
-    };
-  } else return app(command, args);
-  run(command, args);
-  const started = Date.now();
-  for (;;) {
-    const made = find();
-    if (made) return made;
-    if (Date.now() - started > 3000) break;
-    await cx.sleep(15);
+// Never infer ownership from arrival order: another client can create a tab or split concurrently.
+export async function create(command, args, cx) {
+  const split = command === "pane.split";
+  const parent = split && panes().find(p => p.pane === args.pane);
+  if (split && !parent) throw new Error("The pane to split is gone.");
+  const made = await app(command, args);
+  const tab = split ? parent.tab : made?.tab;
+  const space = command === "tab.new" ? args.space : made?.space;
+  if (!tab || (!split && !space) || (split && !made?.pane) || (!args.mod && !made?.terminal))
+    throw new Error(`${command}: missing target ID.`);
+  for (let i = 0; i < 80; i++) {
+    const owner = spaces().find(s => s.tabs.some(t => t.id === tab));
+    const pane = panes().find(p => p.tab === tab && (split ? p.pane === made.pane : p.terminal === made.terminal));
+    if (owner && (split || owner.id === space) && pane &&
+        (args.mod ? pane.mod === args.mod : pane.terminal === made.terminal)) return made;
+    await cx.sleep(50);
   }
-  throw new Error(`${command}: what it made didn't show up`);
+  throw new Error(`${command}: couldn't verify the new pane in the requested tab and space.`);
 }
 
 // The tab's pane tree with weights, from herdr-core's document on that machine.
-async function tree(machine, tab, pending = false) {
+export async function tree(machine, tab, pending = false) {
   let text;
   // This computer in WSL mode is the distro: read the file directly, no process.
   if (!machine && settings()?.wsl) text = await readTextFile(`${home()}/.local/state/herdr-core/default/docs.json`).catch(() => null);
@@ -255,6 +250,25 @@ export class SpaceLayouts {
     return { raw, data };
   }
 
+  // Resolve markers only in the selected launch tree, never on save.
+  async launchProfile(requested) {
+    const { data } = await this.load();
+    const name = requested ?? data.default;
+    const profile = data.profiles[name];
+    const markers = [];
+    const visit = node => {
+      if (node.children) node.children.forEach(visit);
+      else if (!node.mod && node.run === "@agent") markers.push(node);
+    };
+    if (profile) visit(profile);
+    if (markers.length) {
+      const cfg = await machine();
+      if (cfg.error) throw Error(cfg.error);
+      for (const leaf of markers) leaf.run = cfg.agent;
+    }
+    return { name, profile };
+  }
+
   async save(raw, data) {
     await writeTextFile(file(), `${JSON.stringify(data, null, 2)}\n`, raw);
     this.publish(data);
@@ -279,7 +293,7 @@ export class SpaceLayouts {
     if (this.busy) return notify({ title: "Space layout", body: "Still building the last one.", level: "warning", timeout: 4000 });
     this.busy = true;
     cx.spawn(async (cx) => {
-      try { await this.handle(r, cx); }
+      try { await (typeof r === "function" ? r() : this.handle(r, cx)); }
       catch (e) { notify({ title: "Space layout", body: String(e?.message ?? e), level: "error", timeout: 8000 }); }
       finally { this.busy = false; }
     });
@@ -295,16 +309,13 @@ export class SpaceLayouts {
       return notify({ title: `"${r.name}" is the default space layout`, body: "New space and New worktree in the sidebar use it.", level: "success", timeout: 5000 });
     }
     if (r.op === "new-space") {
-      const { data } = await this.load();
-      const profile = data.profiles[data.default];
+      const { name, profile } = await this.launchProfile();
       if (!profile) return run("space.new", { ...r.args, focus: true });
-      const made = await quick("space.new", { ...r.args, focus: true }, cx);
-      return this.build(data.default, profile, made.tab, made.terminal, null, cx);
+      const made = await create("space.new", { ...r.args, focus: true }, cx);
+      return this.build(name, profile, made.tab, made.terminal, null, cx);
     }
     if (r.op === "apply") {
-      const { data } = await this.load();
-      const name = r.name ?? data.default;
-      const profile = data.profiles[name];
+      const { name, profile } = await this.launchProfile(r.name);
       if (!profile) throw new Error(name ? `No profile named "${name}".` : "No default profile yet: save one first.");
       const f = focused();
       const space = spaces().find((s) => s.id === f?.space);
@@ -312,10 +323,10 @@ export class SpaceLayouts {
       const tab = space.tabs.find((t) => t.id === f.tab);
       const only = tab?.panes === 1 ? panes().find((p) => p.tab === tab.id) : null;
       const plan = withResumes(profile, await this.usable(space));
-      this.park(space.id, plan.left);
-      if (only?.terminal && only.program?.shell && !only.app) return this.build(name, plan.profile, tab.id, only.terminal, only.pane, cx);
-      const made = await quick("tab.new", { space: space.id, focus: true }, cx);
-      return this.build(name, plan.profile, made.tab, made.terminal, null, cx);
+      const opts = { resumes: plan.resumes };
+      if (only?.terminal && only.program?.shell && !only.app) return this.build(name, plan.profile, tab.id, only.terminal, only.pane, cx, opts);
+      const made = await create("tab.new", { space: space.id, focus: true }, cx);
+      return this.build(name, plan.profile, made.tab, made.terminal, null, cx, opts);
     }
     if (r.op === "here") return this.here(r, cx);
   }
@@ -323,15 +334,15 @@ export class SpaceLayouts {
   // Rebuilds a tab as a profile: a new tab with the layout takes the old one's place and
   // name, and the Copilot sessions that ran in it resume in the layout's Copilot shells.
   async here(r, cx) {
-    const { data } = await this.load();
-    const name = r.name ?? data.default;
-    const profile = data.profiles[name];
+    const { name, profile } = await this.launchProfile(r.name);
     if (!profile) throw new Error(name ? `No profile named "${name}".` : "No default profile yet: save one first.");
     const tabId = r.tab ?? focused()?.tab;
     const space = spaces().find((s) => s.tabs.some((t) => t.id === tabId));
     const tab = space?.tabs.find((t) => t.id === tabId);
     if (!tab) throw new Error("No tab is shown.");
     const inTab = panes().filter((p) => p.tab === tab.id);
+    const signature = ps => JSON.stringify(ps.map(p => [p.pane, p.terminal, p.mod, p.app, p.program?.key, p.status]));
+    const before = signature(inTab);
     const copilots = inTab.filter(isCopilot);
     const found = await copilotQuery(space.machine, "sessions", copilots.map((p) => local(p.terminal)));
     const sessionOf = (p) => found[local(p.terminal)];
@@ -339,7 +350,10 @@ export class SpaceLayouts {
     // Only what can't come back is worth a question.
     const lost = [];
     for (const p of inTab) {
-      if (!p.terminal) continue;
+      if (!p.terminal) {
+        lost.push(`${p.name || p.title || p.mod || "Mod pane"} closes; its current view won't be restored`);
+        continue;
+      }
       const what = p.name ? `"${p.name}"` : p.program?.name ?? "A program";
       const copilot = `Copilot${p.name ? ` (${what})` : ""}`;
       if (isCopilot(p)) {
@@ -348,33 +362,26 @@ export class SpaceLayouts {
       } else if (p.program?.agent) lost.push(`${what} ends`);
       else if (!p.program?.shell) lost.push(`${what} stops`);
     }
-    if (lost.length && !r.confirmed) {
-      const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      this.pending = { token, r: { ...r, name, tab: tab.id, confirmed: true } };
-      openOverlay({ mod: "confirm", kind: "dialog", width: 480, height: 150 + 22 * lost.length, props: {
-        title: `Apply "${name}" to this tab?`,
-        detail: lost.map((l) => `• ${l}`).join("\n"),
-        command: { name: `my-status.layout-confirm:${token}` },
-      } });
-      return;
-    }
+    if (lost.length && r.confirmed !== before) return this.confirm(
+      `Apply "${name}" to this tab?`, lost, { ...r, name, tab: tab.id, confirmed: before });
 
     const sessions = copilots.map(sessionOf).filter(Boolean);
     const plan = withResumes(profile, [...sessions, ...(await this.usable(space))]);
     const folder = (inTab.find((p) => p.focused && p.cwd) ?? inTab.find((p) => p.cwd))?.cwd ?? space.folder;
     const focus = r.focus !== false;
-    const made = await quick("tab.new", { space: space.id, focus, ...(folder ? { folder } : {}) }, cx);
+    const made = await create("tab.new", { space: space.id, focus, ...(folder ? { folder } : {}) }, cx);
     await this.build(name, plan.profile, made.tab, made.terminal, null, cx, {
-      focus,
+      focus, resumes: plan.resumes,
       // Before anything is typed: a session must be closed before it can resume.
       before: async () => {
+        if (signature(panes().filter(p => p.tab === tab.id)) !== before) throw new Error("The original tab changed. It was left open.");
+        this.park(space.id, [...sessions, ...(this.parked()[space.id] ?? [])]);
         run("tab.close", { id: tab.id, confirmed: true });
         await this.released(space.machine, sessions, cx);
         run("tab.move", { id: made.tab, index: tab.index });
         if (tab.named) run("tab.rename", { id: made.tab, name: tab.name });
       },
     });
-    this.park(space.id, plan.left);
     if (plan.left.length) notify({
       title: `Kept ${plan.left.length} Copilot ${plan.left.length === 1 ? "session" : "sessions"} for this space`,
       body: `"${name}" has no free Copilot pane for ${plan.left.length === 1 ? "it" : "them"}. The next layout applied in this space resumes ${plan.left.length === 1 ? "it" : "them"}.`,
@@ -403,12 +410,22 @@ export class SpaceLayouts {
 
   // Waits (up to about 8 s) until these sessions' Copilot processes have exited.
   async released(machine, ids, cx) {
-    for (let i = 0; ids.length && i < 40; i++) {
+    if (!ids.length) return;
+    for (let i = 0; i < 40; i++) {
       const state = await copilotQuery(machine, "state", ids);
       if (!ids.some((id) => state[id] === "open")) return;
       await cx.sleep(200);
     }
-    console.warn("space layout: a Copilot session was still open after closing its tab");
+    throw new Error("A Copilot session is still open. Startup stopped; sessions kept for retry.");
+  }
+
+  confirm(title, lines, request) {
+    const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.pending = { token, r: request };
+    openOverlay({ mod: "confirm", kind: "dialog", width: 480, height: Math.min(520, 150 + 30 * lines.length), props: {
+      title, detail: lines.map(l => `• ${l}`).join("\n"),
+      command: { name: `my-status.layout-confirm:${token}` },
+    } });
   }
 
   async capture(name) {
@@ -418,13 +435,20 @@ export class SpaceLayouts {
     const space = spaces().find((s) => s.id === f?.space);
     if (!space) throw new Error("No space is shown.");
     const root = await tree(space.machine, f.tab);
-    const byPane = new Map(panes().map((p) => [local(p.pane), p]));
+    const byPane = new Map(panes().filter(p => p.tab === f.tab).map(p => [local(p.pane), p]));
     const profile = toProfile(root, byPane);
     delete profile.weight;
     const { raw, data } = await this.load();
-    keepRuns(profile, data.profiles[name]);
+    const replacing = Object.hasOwn(data.profiles, name);
+    if (replacing) keepRuns(profile, data.profiles[name]);
     data.profiles[name] = profile;
     data.default ??= name;
+    if (replacing) return this.confirm(`Replace "${name}"?`, ["The saved layout will be replaced by this tab's panes and sizes."],
+      () => this.saveProfile(name, raw, data));
+    return this.saveProfile(name, raw, data);
+  }
+
+  async saveProfile(name, raw, data) {
     await this.save(raw, data);
     notify({
       title: `Saved space layout "${name}"`,
@@ -446,14 +470,16 @@ export class SpaceLayouts {
   async build(name, profile, tab, terminal, pane, cx, opts = {}) {
     const first = await this.paneOf(terminal, cx);
     pane ??= first.pane;
-    const machine = spaces().find((s) => s.tabs.some((t) => t.id === tab))?.machine ?? null;
+    const space = spaces().find(s => s.tabs.some(t => t.id === tab));
+    if (!space || first.tab !== tab || first.pane !== pane) throw new Error("The layout target changed.");
+    const machine = space.machine ?? null;
     const at = new Map(); // profile leaf -> pane
     const shells = []; // [leaf, terminal]
 
     const place = async (node, pane, terminal, direction) => {
       if (isLeaf(node)) {
         if (node.mod) { // a mod can't replace a terminal: put it beside, then close the terminal
-          const r = await quick("pane.split", { pane, direction, mod: node.mod, props: node.props ?? {} }, cx);
+          const r = await create("pane.split", { pane, direction, mod: node.mod, props: node.props ?? {} }, cx);
           run("pane.close", { pane });
           at.set(node, r.pane);
         } else {
@@ -467,7 +493,7 @@ export class SpaceLayouts {
       // Each split lands right next to the first pane, so make the last one first.
       for (let i = node.children.length - 1; i >= 1; i--) {
         const c = node.children[i];
-        made[i] = await quick("pane.split", { pane, direction: dir, ...(isLeaf(c) && c.mod ? { mod: c.mod, props: c.props ?? {} } : {}) }, cx);
+        made[i] = await create("pane.split", { pane, direction: dir, ...(isLeaf(c) && c.mod ? { mod: c.mod, props: c.props ?? {} } : {}) }, cx);
       }
       await place(node.children[0], pane, terminal, dir);
       for (let i = 1; i < node.children.length; i++) {
@@ -477,6 +503,8 @@ export class SpaceLayouts {
       }
     };
     await place(profile, pane, terminal, "right");
+    const current = panes().filter(p => p.tab === tab);
+    if ([...at.values()].some(id => !current.some(p => p.pane === id))) throw new Error("A replacement pane disappeared. The original tab was left open.");
 
     for (const [leaf] of shells) if (leaf.name) run("pane.rename", { pane: at.get(leaf), name: leaf.name });
     const focus = shells.find(([leaf]) => leaf.run)?.[0] ?? shells[0]?.[0];
@@ -488,11 +516,22 @@ export class SpaceLayouts {
     await ready;
     const runs = shells.filter(([leaf]) => leaf.run);
     // Typed while the sizes settle; a shell keeps what's typed before its prompt.
-    if (runs.length) cx.spawn(async (cx) => {
+    if (runs.length) {
       await cx.sleep(150);
-      await Promise.all(runs.map(([leaf, t]) => exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" "$1"', local(t), leaf.run], { on: machine, timeout: 10_000 })
-        .catch((e) => console.warn(`space layout run: ${e}`))));
-    });
+      const failures = await Promise.all(runs.map(async ([leaf, t]) => {
+        try {
+          const target = panes().find(p => p.tab === tab && p.pane === at.get(leaf) && p.terminal === t);
+          if (!target?.program?.shell || target.app) throw new Error("Not an available shell");
+          const result = await exec("sh", ["-c", 'h="$HOME/.local/bin/hc"; [ -x "$h" ] || h=hc; exec "$h" send "$0" -- "$1"', local(t), leaf.run], { on: machine, timeout: 10_000 });
+          if (result.code !== 0) throw new Error(result.stderr?.trim() || `hc send exited ${result.code}`);
+          const id = opts.resumes?.get(leaf);
+          if (id) this.park(space.id, (this.parked()[space.id] ?? []).filter(s => s !== id));
+        } catch (e) {
+          return `${t}: ${e.message ?? e}${opts.resumes?.has(leaf) ? " (resume kept for retry)" : ""}`;
+        }
+      }));
+      if (failures.some(Boolean)) throw new Error(`Startup failed: ${failures.filter(Boolean).join("; ")}`);
+    }
     await sizing;
   }
 

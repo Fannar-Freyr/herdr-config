@@ -1,7 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, theme, settings, run, notify, checking, layout, panes, focused, window as app } from "herdr";
-import { DEFAULT_REPO, fetchRuns, fetchFailedJobs, rerunFailed, groupByBranch, fmtDuration, fmtAgo } from "./ci.js";
+import { fetchRuns, fetchFailedJobs, rerunFailed, groupByBranch, fmtDuration, fmtAgo } from "./ci.js";
+import { machine } from "./machine.js";
 
 const POLL_IDLE = 60000;
 const POLL_RUNNING = 20000;
@@ -49,8 +50,17 @@ export default class CiStrip extends View {
     this.inspectLoading = false;
     this.rerunning = false;
     if (checking()) return;
-    this.poll(cx);
-    cx.timer.every(5000, (cx) => this.poll(cx));
+    cx.spawn(async cx => {
+      const cfg = await machine();
+      this.repo = cfg.ciRepo;
+      if (this.repo) {
+        this.poll(cx);
+        cx.timer.every(5000, (cx) => this.poll(cx));
+      } else {
+        this.error = cfg.error ?? "Set ciRepo in machine.local.json to enable Actions";
+      }
+      cx.notify();
+    });
   }
 
   poll(cx) {
@@ -64,7 +74,7 @@ export default class CiStrip extends View {
   }
 
   refresh(cx, { manual = false } = {}) {
-    if (this.busy) return;
+    if (!this.repo || this.busy) return;
     this.busy = true;
     if (manual || this.runs === null) {
       this.loading = true;
@@ -74,7 +84,7 @@ export default class CiStrip extends View {
     cx.spawn(async (cx) => {
       let changed = false;
       try {
-        const res = await fetchRuns(DEFAULT_REPO, undefined, { etag: prevEtag, force: manual });
+        const res = await fetchRuns(this.repo, undefined, { etag: prevEtag, force: manual });
         this.failures = 0;
         this.etag = res.etag ?? this.etag;
         if (!res.unchanged) {
@@ -115,7 +125,7 @@ export default class CiStrip extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const jobs = await fetchFailedJobs(r.id, DEFAULT_REPO);
+        const jobs = await fetchFailedJobs(r.id, this.repo);
         if (this.inspect?.id === r.id) this.failedJobs = jobs;
       } catch (e) {
         if (this.inspect?.id === r.id) this.inspectError = String(e?.message ?? e);
@@ -131,7 +141,7 @@ export default class CiStrip extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await rerunFailed(r.id, DEFAULT_REPO);
+        await rerunFailed(r.id, this.repo);
         notify({ title: "Re-running failed jobs", body: `${r.workflow} on ${r.branch}` });
         this.inspect = null;
         this.refresh(cx);
@@ -232,6 +242,7 @@ export default class CiStrip extends View {
   }
 
   render(cx) {
+    if (!checking() && !this.repo) return div().p(10).text_size(12).text_color(theme().muted).child(this.error ?? "");
     if (!checking() && !this.busy && !this.refreshQueued && Date.now() >= this.nextAt && app()?.visible !== false) {
       this.refreshQueued = true;
       cx.timer.after(0, (cx) => { this.refreshQueued = false; this.poll(cx); });
@@ -264,7 +275,7 @@ export default class CiStrip extends View {
       .child(h_flex().h(32).flex_none().px(10).gap(7).items_center().border_b(1).border_color(t.border)
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Actions"))
         .child(div().px(5).h(16).flex().items_center().rounded(4).bg(tint(t.foreground, 0.06))
-          .text_size(10).text_color(t.muted).child("acquire"))
+          .text_size(10).text_color(t.muted).child(this.repo?.split(/[\\/]/).filter(Boolean).pop() ?? ""))
         .when(Boolean(summary), (e) => e.child(h_flex().px(6).h(17).gap(4).items_center().rounded(8)
           .bg(tint(summary.color, 0.14)).text_size(10).font_medium().text_color(summary.color)
           .child(this.statusMark(t, failing ? "fail" : running ? "running" : "pass", 5))

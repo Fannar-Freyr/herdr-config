@@ -20,24 +20,23 @@ import { SCOPES, PASSES, SPLIT_WIDTH, SHORTCUTS, depthsFor } from "./constants.j
 import { Shortcuts } from "./kit/shortcuts.js";
 import { startFolder, readRepo, git, readGit, newFileDiff } from "./git.js";
 import { AgentSession, agentName, findAgents, rememberAgent } from "./agent.js";
-import { subject, planPrompt, prSubject, prPlanPrompt, followUpPrompt, filePrompt, checkPrompt, fixPrompt, fixReplyPrompt, parsePlan, withJira, quickSubject, quickPrompt, validFit, FIT_INSTRUCTIONS } from "./plan.js";
+import { subject, planPrompt, prSubject, prPlanPrompt, followUpPrompt, filePrompt, checkPrompt, parsePlan, withJira, quickSubject, quickPrompt, validFit, FIT_INSTRUCTIONS } from "./plan.js";
 import { jiraKey, loadJira } from "./jira.js"; // LOCAL
+import { machine } from "./machine.js";
 import { quickDiff } from "./quick.js"; // LOCAL
 import { readExcerpt, openInEditor, openUrl } from "./code.js";
-import { listPRs, loadPR, prFileDiff, prFileStats, listThreads, replyToThread, setThreadResolved } from "./pr.js";
+import { gh, listPRs, loadPR, prFileDiff, prFileStats, listThreads, replyToThread, setThreadResolved } from "./pr.js";
 import { lastReviewed, saveReviewed, haveCommit, changesSince } from "./since.js";
 import { listChecks, failedLog } from "./checks.js";
 import { groupFiles } from "./files.js";
-import { diffRows, plainRows, splitDiff, markOutsidePR, rowsFor, nearestRow, PAGE_SIZE } from "./diff.js";
+import { diffRows, plainRows, markOutsidePR, rowsFor, nearestRow, PAGE_SIZE } from "./diff.js";
 import { linkify, readLink, resolver } from "./links.js";
 import { highlightRows } from "./highlight.js";
-import { openWorktree, worktreeDiff, pushFix, removeWorktree } from "./worktree.js";
 import { commentKey, loadComments, saveComments, loadViewed, saveViewed, sideOf, rangeOf } from "./comments.js";
 import { planKey, loadSavedPlan, savePlan, dropSavedPlan } from "./saved.js";
 import { setupView } from "./views/setup.js";
 import { tourView } from "./views/tour.js";
 import { planningView, errorView } from "./views/status.js";
-import { fixView } from "./views/fix.js";
 import { postReview, eventsFor } from "./review.js";
 import { reviewView } from "./views/review.js";
 import { mergeMethods, mergePR } from "./merge.js";
@@ -149,11 +148,6 @@ export default class Tourist extends View {
     this.viewed = {};       // files marked viewed on this PR: { file: the head commit it was marked at }
     this.other = null;      // a PR file the tour doesn't stop at, while it's open instead of a stop
     this.showFiles = true;  // the file list beside a PR tour, toggled with l
-    // The fix run on a PR: { phase: "running" | "ready" | "failed" | "pushing" | "pushed",
-    // count, note, path, summary, replies, files, error, confirm }. Shown when phase is "fix".
-    // replies: [{ text, answer }], the reader's replies to the fix agent and what it said back.
-    this.fix = null; this.fixSession = null;
-    this.replying = false; // the fix screen's reply box only exists while replying
     // Posting the comments to GitHub: { phase: "editing" | "posting" | "posted", cursor, confirm, url, error }.
     this.review = null;
     // Merging your own PR: { phase: "loading" | "picking" | "merging" | "merged", methods, cursor, confirm, error,
@@ -170,7 +164,6 @@ export default class Tourist extends View {
     this.featureInput = this.textBox("feature", "e.g. how a space gets its hint letter", cx => this.pick(cx));
     this.commentInput = this.textBox("comment", "Comment on this line, then press enter", cx => this.saveComment(cx));
     this.summaryInput = this.textBox("summary", "Optional", () => this.leaveBox());
-    this.replyInput = this.textBox("reply", "Reply to the agent, then press enter", cx => this.replyFix(cx));
     this.threadInput = this.textBox("thread", "Reply on GitHub, then press enter to post", cx => this.postThreadReply(cx));
     // The settings panel: whether Tourist opens filling its tab, and a switch per shortcut key.
     // Opening it takes the keyboard from a text box.
@@ -227,7 +220,7 @@ export default class Tourist extends View {
 
   /** Takes the keyboard back from a text box. */
   leaveBox() {
-    this.typing = null; this.asking = false; this.commenting = null; this.replying = false; this.threadReply = null;
+    this.typing = null; this.asking = false; this.commenting = null; this.threadReply = null;
     this.handle.focus();
   }
 
@@ -235,8 +228,8 @@ export default class Tourist extends View {
     if (this.launcher) return;
     this.saveResume();
     publishTicketReview(this, true);
-    this.explainScroll.release(); this.diffScroll.release(); this.input.release(); this.featureInput.release(); this.commentInput.release(); this.summaryInput.release(); this.replyInput.release(); this.threadInput.release();
-    await this.session?.stop(); await this.fixSession?.stop();
+    this.explainScroll.release(); this.diffScroll.release(); this.input.release(); this.featureInput.release(); this.commentInput.release(); this.summaryInput.release(); this.threadInput.release();
+    await this.session?.stop();
   }
 
   /** `tourist.<name>` commands: focus, start, next, prev, deeper, technical, open, reset, agent, settings, scope-<id>, depth-<id>. */
@@ -260,9 +253,6 @@ export default class Tourist extends View {
     else if (c === "open") this.openInEditor();
     else if (c === "reset") this.reset(cx);
     else if (c === "agent") this.switchAgent();
-    else if (c === "fix") this.startFix(cx);
-    else if (c === "fix-back") this.closeFix();
-    else if (c === "fix-discard") this.discardFix(cx);
     else if (c === "review") this.startReview(cx);
     else if (c === "review-back") this.closeReview();
     else if (c === "merge") this.startMerge(cx);
@@ -458,7 +448,10 @@ export default class Tourist extends View {
     cx.spawn(async cx => {
       try {
         let plan = null, head = null, key = null, jiraP = null;
+        const cfg = await machine();
+        if (gen !== this.gen) return;
         const lookup = (title, branch) => {
+          if (!cfg.jira) return;
           key = jiraKey(title, branch);
           jiraP = loadJira(key, this.on);
         };
@@ -1077,31 +1070,6 @@ export default class Tourist extends View {
   }
 
   /**
-   * Opens the fix screen. The first time, an agent with edit tools works through every
-   * saved comment in a worktree on the PR's commit. Later, it shows that run's result.
-   */
-  startFix(cx) {
-    if (!this.pr?.mine || this.ticketTour()) return; // never edit someone else's PR, nor a ticket's, which its agent works on
-    if (this.fix && this.fix.phase !== "pushed") { this.leaveBox(); this.phase = "fix"; return; }
-    if (this.comments.length === 0 || this.busy) return;
-    this.leaveBox();
-    const pr = this.pr, comments = [...this.comments];
-    const fix = this.fix = { phase: "running", count: comments.length, note: "Creating a worktree", path: null, replies: [] };
-    this.phase = "fix";
-    cx.spawn(async cx => {
-      try {
-        fix.path = await openWorktree(this.git.root, this.on, pr);
-        fix.note = `${this.agentName()} is working through ${comments.length} comment${comments.length === 1 ? "" : "s"}`; cx.notify();
-        const session = this.fixSession = new AgentSession(this.agent, fix.path, { write: true });
-        fix.summary = await session.ask(fixPrompt(pr, comments));
-        fix.files = splitDiff(await worktreeDiff(fix.path, this.on));
-        fix.phase = "ready";
-      } catch (e) { fix.phase = "failed"; fix.error = String(e?.message ?? e); }
-      cx.notify();
-    });
-  }
-
-  /**
    * On a ticket's tour: sends every saved comment to the ticket as requested changes, which also
    * reaches its agent when one runs. This head counts as reviewed, so the next tour of the PR can
    * offer only what changed since. The tab stays open while its agent makes the changes.
@@ -1135,91 +1103,6 @@ export default class Tourist extends View {
 
   /** Closes this tab, after a ticket's tour is done with. */
   closeTab(cx) { if (!closeOwnTab(ownPane())) this.reset(cx); }
-
-  /** Opens the reply box on the fix screen, once the agent has finished a run. */
-  startReply(cx) {
-    const fix = this.fix;
-    if (!fix || !this.fixSession?.id || (fix.phase !== "ready" && fix.phase !== "failed")) return;
-    this.replying = true;
-    this.focusBox(this.replyInput, cx);
-  }
-
-  /** Sends the reader's reply into the fix agent's session, so it keeps editing the same worktree. */
-  replyFix(cx) {
-    const fix = this.fix, session = this.fixSession, text = this.replyInput.value().trim();
-    if (!text || !fix || !session || (fix.phase !== "ready" && fix.phase !== "failed")) return;
-    this.replyInput.set_value("");
-    this.leaveBox();
-    fix.phase = "running"; fix.error = null; fix.confirm = false;
-    fix.note = `${this.agentName()} is working on your reply`;
-    const reply = { text, answer: null };
-    fix.replies.push(reply);
-    cx.spawn(async cx => {
-      try {
-        reply.answer = await session.ask(fixReplyPrompt(text));
-        fix.files = splitDiff(await worktreeDiff(fix.path, this.on));
-      } catch (e) { fix.error = String(e?.message ?? e); }
-      fix.phase = "ready";
-      cx.notify();
-    });
-  }
-
-  closeFix() { this.phase = this.plan ? "tour" : "setup"; if (this.fix) this.fix.confirm = false; }
-
-  /** Commits the fix and pushes it to the PR's branch. The first press only asks for a second one. */
-  pushFix(cx) {
-    const fix = this.fix, pr = this.pr;
-    if (!fix || !pr || fix.phase !== "ready" || !fix.files?.length) return;
-    if (!fix.confirm) { fix.confirm = true; this.leaveBox(); return; } // leaveBox gives the dialog the keyboard
-    fix.confirm = false; fix.phase = "pushing"; fix.error = null;
-    cx.spawn(async cx => {
-      try {
-        const head = await pushFix(fix.path, this.git.root, this.on, pr, `Address review comments on #${pr.number}`);
-        fix.phase = "pushed";
-        await removeWorktree(this.git.root, this.on, pr);
-        const paths = await readGit(["diff", "--no-renames", "--name-only", "-z", pr.headOid, head], { cwd: this.git.root, on: this.on }).catch(() => null);
-        if (this.pr === pr) {
-          this.comments = []; this.storeComments(cx);
-          this.adoptHead(head, paths === null ? null : new Set(paths.split("\0").filter(Boolean)), cx);
-        }
-      } catch (e) { fix.phase = "ready"; fix.error = `Push failed: ${String(e?.message ?? e)}`; }
-      cx.notify();
-    });
-  }
-
-  /**
-   * Moves the tour to the PR's new head after you pushed a fix, so merging, posting and the diffs
-   * use the commit that's on GitHub now. Only unchanged files retain their viewed marks.
-   */
-  adoptHead(head, changed, cx) {
-    const old = this.pr.headOid;
-    if (!head || head === old) return;
-    const pr = this.pr = { ...this.pr, headOid: head };
-    if (changed) pr.files = [...new Set([...pr.files, ...changed])];
-    const viewed = {};
-    for (const [file, at] of Object.entries(this.viewed)) {
-      if (changed && !changed.has(file) && at === old) viewed[file] = head;
-    }
-    this.viewed = viewed;
-    const key = commentKey(this.git.root, pr.number);
-    cx.spawn(async () => { await saveViewed(key, viewed).catch(() => {}); });
-    this.savedKey = null;
-    this.plan.outdated = true;
-    this.checks = null; this.threads = []; this.threadsLoaded = false; this.threadsError = null;
-    // The fix changed the code: show the new diffs, file counts, threads and the checks the push started.
-    if (this.other) { const f = this.laterFiles().find(x => x.file === this.other); if (f) this.openFile(f, cx); }
-    else this.show(this.idx, cx);
-    this.loadFiles(cx); this.loadThreads(cx); this.loadChecks(cx);
-    if (this.merge) this.merge.confirm = false;
-  }
-
-  /** Throws the fix away: the worktree and its branch are deleted. The comments stay. */
-  discardFix(cx) {
-    const fix = this.fix, pr = this.pr;
-    if (!fix || !pr || (fix.phase !== "ready" && fix.phase !== "failed")) return;
-    this.fix = null; this.closeFix();
-    cx.spawn(async cx => { await removeWorktree(this.git.root, this.on, pr).catch(() => {}); cx.notify(); });
-  }
 
   /** Opens the post-review screen for the saved comments. */
   startReview(cx) {
@@ -1265,15 +1148,25 @@ export default class Tourist extends View {
     if (!r.confirm) { r.confirm = true; this.leaveBox(); return; }
     const event = (eventsFor(pr)[r.cursor] ?? eventsFor(pr)[0]).id;
     const comments = [...this.comments], summary = this.summaryInput.value();
+    const expected = r.changedHead ?? pr.headOid;
+    r.changedHead = null;
     r.confirm = false; r.phase = "posting"; r.error = null;
     this.leaveBox();
     cx.spawn(async cx => {
       try {
+        const head = (await gh(["api", `repos/${pr.repo}/pulls/${pr.number}`, "--jq", ".head.sha"], { cwd: this.git.root, on: this.on })).trim();
+        if (this.review !== r || this.pr !== pr) return;
+        if (!/^[0-9a-f]{40}$/i.test(head)) throw new Error("Could not verify the current PR commit.");
+        if (head !== pr.headOid && head !== expected) {
+          r.phase = "editing"; r.changedHead = head; r.confirm = true;
+          cx.notify();
+          return;
+        }
         r.url = await postReview(this.git.root, this.on, pr, comments, event, summary);
         r.phase = "posted";
         saveReviewed(commentKey(this.git.root, pr.number), pr.headOid).catch(() => {});
         if (this.pr === pr) { this.comments = this.comments.filter(c => !comments.includes(c)); this.storeComments(cx); this.loadThreads(cx); }
-      } catch (e) { r.phase = "editing"; r.error = `GitHub refused the review: ${String(e?.message ?? e)}`; }
+      } catch (e) { r.phase = "editing"; r.error = `Review not posted: ${String(e?.message ?? e)}`; }
       cx.notify();
     });
   }
@@ -1470,7 +1363,6 @@ export default class Tourist extends View {
     this.ticketWaiting = false;
     this.gen = (this.gen ?? 0) + 1;
     this.session?.stop(); this.session = null;
-    this.fixSession?.stop(); this.fixSession = null; this.fix = null; // a fix's worktree stays and is reused next time
     this.review = null; this.merge = null; this.checks = null; this.since = null; this.sinceLoading = false; this.handBack = null;
     this.reviewTicket = null;
     this.threadBusy = null; this.threadError = null; this.openResolved = new Set();
@@ -1505,7 +1397,7 @@ export default class Tourist extends View {
     // z zooms this pane to fill the tab and back, on every screen (Herdr's pane.zoom, ctrl-shift-z).
     if (is("zoom")) { run("pane.zoom"); cx.stop_propagation(); return; }
     let handled = true;
-    // The confirm dialog is open (push, post or merge): y goes ahead, n or esc cancels, other keys wait.
+    // The confirm dialog is open: y goes ahead, n or esc cancels, other keys wait.
     const asking = pendingConfirm(this);
     if (asking) {
       if (k === "y") asking.go(cx);
@@ -1552,17 +1444,10 @@ export default class Tourist extends View {
       else if (is("viewed") && this.pr) this.toggleViewed(this.currentFile(), cx);
       else if (is("merge") && this.pr?.mine) this.startMerge(cx);
       else if (k === "escape" && this.commenting) this.leaveBox();
-      else if (is("fix") && this.pr?.mine) this.startFix(cx);
       else if (k === "g" && this.ticketTour()) this.requestChanges(cx);
       else if (is("review") && this.pr) this.startReview(cx);
       else if (is("checks") && this.pr) this.openChecks(cx);
       else if (is("replan") && (this.savedKey || this.plan.outdated || this.plan.fitError)) this.replan(cx);
-      else handled = false;
-    } else if (this.phase === "fix") {
-      if (k === "b" || k === "escape") this.closeFix();
-      else if (is("push")) this.pushFix(cx);
-      else if (is("discard")) this.discardFix(cx);
-      else if ((k === "r" || k === "a" || k === "/") && on("reply")) this.startReply(cx);
       else handled = false;
     } else if (this.phase === "merge") {
       const m = this.merge, n = /^[1-3]$/.test(k) ? +k - 1 : -1;
@@ -1623,7 +1508,6 @@ export default class Tourist extends View {
     if (this.phase === "error") return settings(root.child(errorView(this, t)));
     // Push, post and merge ask first, in a dialog over the screen.
     const dialog = confirmDialog(this, t);
-    if (this.phase === "fix" && this.fix && this.pr) return settings(root.child(fixView(this, t)).when(Boolean(dialog), el => el.child(dialog)));
     if (this.phase === "review" && this.review && this.pr) return settings(root.child(reviewView(this, t)).when(Boolean(dialog), el => el.child(dialog)));
     if (this.phase === "merge" && this.merge && this.pr) return settings(root.child(mergeView(this, t)).when(Boolean(dialog), el => el.child(dialog)));
     if (this.phase === "checks" && this.checks && this.pr) return settings(root.child(checksView(this, t)));

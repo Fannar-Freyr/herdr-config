@@ -40,28 +40,21 @@ export const SHORTCUTS = [
   { id: "files", key: "b", what: "show or hide the file list (PR tour)" },
   { id: "viewed", key: "v", what: "mark the file viewed" },
   { id: "review", key: "p", what: "review the PR, and post the review" },
-  { id: "fix", key: "f", what: "fix your comments" },
   { id: "checks", key: "c", what: "open the checks" },
   { id: "merge", key: "m", what: "merge screen, and merge there" },
   { id: "replan", key: "r", what: "plan a saved tour again" },
   { id: "refresh", key: "r", what: "refresh the checks" },
-  { id: "reply", key: "r a /", what: "reply to the fix agent", fixed: true },
-  { id: "push", key: "p", what: "push the fix" },
-  { id: "discard", key: "x", what: "discard the fix" },
   { id: "agent", key: "a", what: "switch agent (setup)" },
   { id: "zoom", key: "z", what: "zoom this pane" },
 ];
 // Read-only tools. Claude can look at the repo but never change it.
-export const TOOLS = ["--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)"];
-// A fix run may also edit files. It runs in its own worktree, and still can't run other commands.
-export const FIX_TOOLS = ["--allowedTools", "Read", "Grep", "Glob", "Edit", "MultiEdit", "Write", "Bash(git diff:*)", "Bash(git status:*)"];
+export const TOOLS = ["--tools", "Read,Grep,Glob,Bash", "--permission-mode", "dontAsk", "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)"];
 // LOCAL: Copilot CLI's permissions. Reading files needs no approval; anything else not allowed
-// here is refused in -p mode. Writes are denied outright except in a fix's worktree.
+// here is refused in -p mode. Writes are denied outright.
 // LOCAL: model and effort for every Tourist Copilot run.
 export const COPILOT_MODEL = ["--model=claude-haiku-5.5", "--reasoning-effort=high"];
 const COPILOT_GIT = ["--allow-tool=shell(git diff:*)", "--allow-tool=shell(git log:*)", "--allow-tool=shell(git show:*)", "--allow-tool=shell(git status:*)"];
 export const COPILOT_TOOLS = [...COPILOT_GIT, "--deny-tool=write"];
-export const COPILOT_FIX_TOOLS = ["--allow-tool=write", "--allow-tool=shell(git diff:*)", "--allow-tool=shell(git status:*)"];
 // LOCAL: Quick summary has the diff in its prompt: no tools, no MCP servers or repo instructions to load.
 export const COPILOT_QUICK = ["--model=claude-haiku-5.5", "--reasoning-effort=medium", "--available-tools=", "--disable-builtin-mcps", "--no-custom-instructions"];
 // The agents a tour can use, in the order Tourist prefers them. LOCAL: Copilot added first.

@@ -1,96 +1,59 @@
 // Dev servers for the shown space's repository: one row per space working in a worktree of it
 // (the shown one first). ▶ starts the worktree's package.json script (start, else dev) in a
 // hidden core terminal labelled `devserver=<worktree>`; ■ ends it; the port opens in the browser;
-// ⧉ peeks at its output. Nothing polls: the URL is read from the server's own output once.
+// ⧉ peeks at its output. The URL is read from the server's own output once.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, panes, terminals, exec, hc, theme, run, checking, props, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, focused, terminals, exec, theme, run, checking, props, openOverlay, closeOverlay, shared, window } from "herdr";
+import * as dev from "./dev.js";
 
-const LABEL = "devserver";
 const ICON = (name) => `mods/ports/${name}.svg`;
 const alpha = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
-const START = `if grep -q '"start"[[:space:]]*:' package.json 2>/dev/null; then exec bun run start; else exec bun run dev; fi`;
-// Watches a starting server's output in one process: prints it once it has a URL, a new question,
-// or the question it was given ($2) is gone (answered). About a minute per call.
-const WATCH = `PATH="$HOME/.local/bin:$PATH"; a=$1; prev=$2
-for i in $(seq 1 200); do
-  out=$(hc read "$a" --lines 400 2>/dev/null) || exit 0
-  if printf '%s' "$out" | grep -qE 'Local:[[:space:]]+https?://|https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1?\\]):[0-9]+'; then printf '%s' "$out"; exit 0; fi
-  last=$(printf '%s\\n' "$out" | sed 's/[[:space:]]*$//' | grep -v '^$' | tail -n 1)
-  if [ "$last" != "$prev" ] && { [ -n "$prev" ] || printf '%s' "$last" | grep -qiE '(\\(y/n\\)|\\?)[[:space:]]*:?$'; }; then printf '%s' "$out"; exit 0; fi
-  sleep 0.3
-done`;
-// Per folder: worktree top, git common dir (both empty outside git), the package.json script
-// ▶ would run there (start, else dev, else empty), and the checked-out branch.
+// Per folder: worktree top, git common dir and checked-out branch.
 const REPO = `for d; do
   g=$(git -C "$d" rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null | tr '\\n' '\\t')
   top=$(printf '%s' "$g" | cut -f1); [ -n "$top" ] || { top=$d; g="$d\\t\\t"; }
-  s=; for k in start dev; do grep -q "\\"$k\\"[[:space:]]*:" "$top/package.json" 2>/dev/null && { s=$k; break; }; done
-  printf "%b%s\\t%s\\n" "$g" "$s" "$(git -C "$top" branch --show-current 2>/dev/null)"
+  printf "%b%s\\n" "$g" "$(git -C "$top" branch --show-current 2>/dev/null)"
 done`;
 
-// Before ▶ on the primary checkout: fetch, then print how many commits it is behind upstream.
-const BEHIND = `git fetch -q 2>/dev/null; git rev-list --count HEAD..@{u} 2>/dev/null || echo 0`;
-// Fast-forward, then bun install when the lockfile moved. Prints the error's last line on failure.
-const PULL = `export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
-old=$(git rev-parse HEAD) || exit 1
-git pull --ff-only -q 2>&1 || exit 1
-git diff --quiet "$old" HEAD -- bun.lock bun.lockb || bun install 2>&1 || exit 1`;
-
 const base = (p) => (p ?? "").replace(/\/+$/, "").split("/").pop();
-const mine = (addr, on) => (on ? addr.startsWith(`${on}/`) : !addr.includes("/"));
-
-// Shared by every copy: folder facts ({top, common} or null), lookups running, URL searches running.
-const repos = new Map();
-const asking = new Set();
-const seeking = new Set();
-// addr → the question its start script stopped on (acquire's swagger y/n), shared by copies.
-const asking_user = new Map();
-const lastLine = (text) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trim().split("\n").pop()?.trim() ?? "";
-const asks = (line) => /(\(y\/n\)|\?)\s*:?$/i.test(line);
-
-function pick(text) {
-  const clean = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-  const m = clean.match(/Local:\s+(https?:\/\/[^\s/]+)/) ?? clean.match(/(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+)/);
-  return m ? m[1].replace("0.0.0.0", "localhost") : null;
-}
-
 export default class DevServers extends View {
-  init() {
-    this.starting = new Set(); this.errors = new Map();
-    // Primary checkout only: top → "fetching" | "pulling", and top → commits behind (asking to pull).
-    this.busy = new Map(); this.behind = new Map();
+  init(p, cx) {
+    this.repos = new Map();
+    if (checking() || p?.bar) return;
+    cx.timer.every(10000, cx => {
+      if (window()?.visible === false) return;
+      const tab = focused()?.tab;
+      if (panes().some(p => p.mod === "ports" && p.tab === tab)) cx.notify();
+    });
   }
 
   shown() { return spaces().find((s) => s.active) ?? null; }
 
-  // A space's folder, else where its first terminal is now (a space made without a folder has "").
-  where(s) {
-    if (s.folder) return s.folder;
-    const tabs = s.tabs.map((t) => t.id);
-    return panes().filter((p) => p.terminal && p.cwd && tabs.includes(p.tab))
-      .sort((a, b) => tabs.indexOf(a.tab) - tabs.indexOf(b.tab))[0]?.cwd ?? "";
-  }
-
-  // Asks git once per new folder; render reads the answers from `repos`.
   learn(on, folders, cx) {
+    const repos = this.repos;
     const key = (f) => `${on ?? ""}|${f}`;
-    const todo = folders.filter((f) => !repos.has(key(f)) && !asking.has(key(f)));
-    for (const f of todo.filter((f) => f.startsWith("/mnt/"))) repos.set(key(f), { top: f, common: null, script: null, skipped: true });
+    const todo = folders.filter(f => !(repos.get(key(f))?.until > Date.now()));
+    for (const f of todo.filter(f => f.startsWith("/mnt/"))) repos.set(key(f), { top: f, skipped: true, until: Infinity });
     const ask = todo.filter((f) => !f.startsWith("/mnt/"));
     if (!ask.length || checking()) return;
-    ask.forEach((f) => asking.add(key(f)));
+    for (const f of ask) repos.set(key(f), { ...repos.get(key(f)), until: Date.now() + 60000 });
     cx.spawn(async (cx) => {
+      await cx.sleep(0);
       try {
         const r = await exec("sh", ["-c", REPO, "sh", ...ask], { on, timeout: 15000 });
-        const lines = r.stdout.split("\n");
+        if (repos !== this.repos) return;
+        const lines = r.stdout.split("\n").map(line => line.split("\t"));
+        if (r.code !== 0 || ask.some((_, i) => lines[i]?.length !== 3)) throw new Error("Incomplete repository lookup");
         ask.forEach((f, i) => {
-          const [top, common, script, branch] = (lines[i] ?? "").split("\t");
-          repos.set(key(f), { top: top || f, common: common || null, script: script || null, branch: branch || null });
+          const [top, common, branch] = lines[i], entry = repos.get(key(f));
+          if (entry.top && entry.branch !== branch) dev.invalidate(top, on);
+          Object.assign(entry, { top, common, branch, failed: false });
         });
-      } catch { ask.forEach((f) => repos.set(key(f), { top: f, common: null, script: null })); }
-      ask.forEach((f) => asking.delete(key(f)));
-      cx.notify();
+      } catch {
+        for (const f of ask) Object.assign(repos.get(key(f)), { failed: true, until: Date.now() + 10000 });
+      }
+      if (repos === this.repos) cx.notify();
     });
   }
 
@@ -98,16 +61,21 @@ export default class DevServers extends View {
   rows(cx) {
     const shown = this.shown();
     if (!shown) return { repo: null, list: [] };
-    const on = shown.machine ?? null;
+    const generation = shared("dev.refresh");
+    if (generation !== this.generation) { this.generation = generation; this.repos = new Map(); }
+    const on = shown.machine ?? null, ps = panes();
     const near = [shown, ...spaces().filter((s) => s.id !== shown.id && (s.machine ?? null) === on)]
-      .map((s) => ({ s, folder: this.where(s) })).filter((n) => n.folder);
+      .map((s) => ({ s, folder: dev.place(s, ps) })).filter((n) => n.folder);
     if (!near.length || near[0].s.id !== shown.id) return { repo: null, list: [] };
     this.learn(on, [...new Set(near.map((n) => n.folder))], cx);
-    const fact = (n) => repos.get(`${on ?? ""}|${n.folder}`);
+    const fact = (n) => this.repos.get(`${on ?? ""}|${n.folder}`);
     const own = fact(near[0]);
-    if (own === undefined) return { repo: null, list: null };
+    if (!own?.top) return { repo: null, list: own?.failed ? [] : null, own };
     // Worktrees without a start/dev script stay out unless a server of ours still runs there.
-    const keep = (f) => f.script || this.server(f.top, on);
+    const keep = f => {
+      f.script = dev.script(f.top, on, cx);
+      return f.script || dev.server(f.top, on);
+    };
     if (!own.common) return { repo: null, list: keep(own) ? [{ top: own.top, space: shown, script: own.script }] : [], own };
     const seen = new Map();
     for (const n of near) { const f = fact(n); if (f?.common === own.common && !seen.has(f.top) && keep(f)) seen.set(f.top, { top: f.top, space: n.s, script: f.script }); }
@@ -115,61 +83,12 @@ export default class DevServers extends View {
     if (own.common.endsWith("/.git")) {
       const top = own.common.slice(0, -5);
       this.learn(on, [top], cx);
-      const f = repos.get(`${on ?? ""}|${top}`);
+      const f = fact({ folder: top });
       const had = seen.get(top);
       seen.delete(top);
-      if (f && (had || keep(f))) seen.set(top, { top, space: had?.space ?? null, script: f.script, main: f.branch || "main" });
+      if (f?.top && (had || keep(f))) seen.set(top, { top, space: had?.space ?? null, script: f.script, main: f.branch || "main" });
     }
     return { repo: base(own.common.replace(/\/\.git$/, "")), list: [...seen.values()], own };
-  }
-
-  server(top, on) {
-    const all = terminals().filter((t) => t.labels?.[LABEL] === top && mine(t.address, on));
-    return all.find((t) => t.state === "live") ?? all[all.length - 1] ?? null;
-  }
-
-  start(top, on, cx) {
-    this.starting.add(top); this.errors.delete(top); cx.notify();
-    cx.spawn(async (cx) => {
-      for (const t of terminals()) if (t.labels?.[LABEL] === top && mine(t.address, on) && t.state !== "live") await hc(["rm", t.address]).catch(() => {});
-      try {
-        const r = await hc(["run", "--bg", "--no-parent", "--outlive-parent", "--json", ...(on ? ["--on", on] : []),
-          "--cwd", top, "--label", `${LABEL}=${top}`, "--", "bash", "-ic", START]);
-        const addr = r.code === 0 ? JSON.parse(r.stdout).address : null;
-        if (!addr) this.errors.set(top, (r.stderr || r.stdout).trim().split("\n").pop() || "could not start");
-        else this.seek(addr, on, cx);
-      } catch (e) { this.errors.set(top, String(e?.message ?? e)); }
-      this.starting.delete(top); cx.notify();
-    });
-  }
-
-  // Watches the server's output for its URL (then labels it) or a question (shown with y/n).
-  seek(addr, on, cx) {
-    if (seeking.has(addr) || checking()) return;
-    seeking.add(addr);
-    const local = on ? addr.slice(on.length + 1) : addr;
-    cx.spawn(async (cx) => {
-      try {
-        let prev = "";
-        for (let i = 0; i < 10; i++) {
-          const r = await exec("bash", ["-c", WATCH, "watch", local, prev], { on, timeout: 90000 });
-          const url = pick(r.stdout);
-          if (url) { await hc(["label", addr, `${LABEL}.url=${url}`]); break; }
-          const line = lastLine(r.stdout);
-          const q = r.stdout && asks(line) ? line : null;
-          if (q !== (asking_user.get(addr) ?? null)) { q ? asking_user.set(addr, q) : asking_user.delete(addr); cx.notify(); }
-          prev = q ?? "";
-          if (terminals().find((t) => t.address === addr)?.state !== "live") break;
-        }
-      } catch {}
-      seeking.delete(addr); asking_user.delete(addr);
-      cx.notify();
-    });
-  }
-
-  answer(addr, text, cx) {
-    asking_user.delete(addr); cx.notify();
-    cx.spawn(async () => { await hc(["send", addr, text]).catch(() => {}); });
   }
 
   // The server's output in an 800×350 window: this mod as its title bar (props.bar), then the terminal.
@@ -181,7 +100,7 @@ export default class DevServers extends View {
 
   bar(t) {
     const { bar: addr, title, overlay } = props();
-    const url = terminals().find((x) => x.address === addr)?.labels?.[`${LABEL}.url`];
+    const url = terminals().find((x) => x.address === addr)?.labels?.[`${dev.LABEL}.url`];
     return h_flex().id("dev-bar").size_full().pl(10).pr(4).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
       .child(svg(ICON("output")).size(13).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_medium().child(title))
@@ -192,15 +111,6 @@ export default class DevServers extends View {
         .on_click(() => closeOverlay(overlay)).child("✕"));
   }
 
-  stop(addr, cx) {
-    cx.spawn(async (cx) => {
-      await hc(["kill", addr]).catch(() => {});
-      await hc(["rm", addr]).catch(() => {});
-      cx.notify();
-    });
-  }
-
-  // A square icon button: dim at rest (or its color when `lit`), its own color on hover.
   button(t, id, icon, color, tip, act, size = 12, lit = false) {
     return div().id(id).flex_none().size(22).flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(lit ? color : t.dim).hover((s) => s.bg(alpha(color, 0.16)).text_color(color)).tooltip(tip)
@@ -225,19 +135,10 @@ export default class DevServers extends View {
   }
 
   row(t, r, on, shownId, i, cx) {
-    const srv = this.server(r.top, on);
+    const { srv, url, question, yn, err, note, behind, state, port } = dev.look(r.top, on, cx);
     const live = srv?.state === "live";
-    const url = live ? srv.labels?.[`${LABEL}.url`] : null;
-    if (live && !url) this.seek(srv.address, on, cx);
-    const question = live && !url ? asking_user.get(srv.address) ?? null : null;
-    const yn = Boolean(question && /\(y\/n\)/i.test(question));
-    const err = this.errors.get(r.top) ?? (srv && !live ? `exited${srv.exit_code != null ? ` ${srv.exit_code}` : ""}` : null);
-    const busy = this.busy.get(r.top);
-    const behind = !live && !busy ? this.behind.get(r.top) : undefined;
-    const state = question || behind ? "asking" : busy || this.starting.has(r.top) || (live && !url) ? "starting" : url ? "running" : err ? "exited" : "stopped";
     const here = r.space?.id === shownId;
     const name = r.main ?? r.space.name;
-    const port = url?.match(/:(\d+)$/)?.[1] ?? "";
     const hint = (text, color) => div().flex_none().text_size(10.5).text_color(color).truncate().max_w(120).child(text);
     return h_flex().id(`dev-${i}`).h(30).pl(7).pr(3).gap(8).items_center().rounded(7)
       .when(here, (e) => e.bg(alpha(t.foreground, 0.04)))
@@ -248,11 +149,15 @@ export default class DevServers extends View {
         .tooltip([r.space?.name ?? "Primary checkout", r.top, srv ? `${srv.address} · ${state}` : null].filter(Boolean).join("\n"))
         .when(Boolean(r.space) && !here, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => run("space.select", { id: r.space.id })))
         .child(name))
-      .when(state === "starting", (e) => e.child(hint(busy ?? "starting", t.dim).loop("opacity", { from: 0.45, to: 1, period: 1400 })))
-      .when(Boolean(behind), (e) => e.child(h_flex().id(`dev-pull-${i}`).flex_none().gap(3).items_center()
+      .when(state === "starting", (e) => e.child(hint(note, t.dim).loop("opacity", { from: 0.45, to: 1, period: 1400 })))
+      .when(behind === "unknown", e => e.child(h_flex().flex_none().gap(3).items_center()
+        .child(hint("Can't check · run?", t.ansi3))
+        .child(this.chip(t, `dev-run-${i}`, "y", t.ansi2, "Start without checking upstream", cx => dev.skipPull(r.top, on, cx)))
+        .child(this.chip(t, `dev-cancel-${i}`, "n", t.ansi1, "Cancel start", cx => dev.cancelStart(r.top, on, cx)))))
+      .when(behind > 0, (e) => e.child(h_flex().id(`dev-pull-${i}`).flex_none().gap(3).items_center()
         .child(hint(`${behind} behind · pull?`, t.ansi3))
-        .child(this.chip(t, `dev-pull-y-${i}`, "y", t.ansi2, `Pull ${behind} commit${behind === 1 ? "" : "s"}, then start`, (cx) => this.pull(r.top, on, cx)))
-        .child(this.chip(t, `dev-pull-n-${i}`, "n", t.ansi1, "Start without pulling", (cx) => { this.behind.delete(r.top); this.start(r.top, on, cx); }))))
+        .child(this.chip(t, `dev-pull-y-${i}`, "y", t.ansi2, `Pull ${behind} commit${behind === 1 ? "" : "s"}, then start`, (cx) => dev.pull(r.top, on, cx)))
+        .child(this.chip(t, `dev-pull-n-${i}`, "n", t.ansi1, "Start without pulling", cx => dev.skipPull(r.top, on, cx)))))
       .when(Boolean(question), (e) => e.child(h_flex().id(`dev-ask-${i}`).flex_none().gap(3).items_center().tooltip(question)
         .child(hint(yn ? "asks" : "needs answer", t.ansi3))
         .when(yn, (e) => e
@@ -266,34 +171,10 @@ export default class DevServers extends View {
         .child(port).child(svg(ICON("open")).size(10).flex_none())))
       .child(h_flex().flex_none().gap(1).items_center()
         .when(Boolean(srv), (e) => e.child(this.button(t, `dev-peek-${i}`, "output", t.accent, "Show its output", () => this.output(srv.address, name), 13)))
-        .child(live
-          ? this.button(t, `dev-stop-${i}`, "stop", t.ansi1, "Stop the dev server", (cx) => this.stop(srv.address, cx), 10, true)
+        .when(live || Boolean(r.script), el => el.child(live
+          ? this.button(t, `dev-stop-${i}`, "stop", t.ansi1, "Stop the dev server", (cx) => dev.stop(srv.address, cx), 10, true)
           : this.button(t, `dev-start-${i}`, "play", t.ansi2, `Run "${r.script ?? "start"}" in ${base(r.top)}`,
-            (cx) => (busy || behind ? null : r.main ? this.check(r.top, on, cx) : this.start(r.top, on, cx)), 11, true)));
-  }
-
-  // ▶ on the primary checkout: fetch and count; start at once when up to date, else ask inline.
-  check(top, on, cx) {
-    this.busy.set(top, "fetching"); this.errors.delete(top); cx.notify();
-    cx.spawn(async (cx) => {
-      let n = 0;
-      try { n = parseInt((await exec("sh", ["-c", BEHIND], { cwd: top, on, timeout: 30000 })).stdout.trim(), 10) || 0; } catch {}
-      this.busy.delete(top);
-      if (n > 0) { this.behind.set(top, n); cx.notify(); } else this.start(top, on, cx);
-    });
-  }
-
-  pull(top, on, cx) {
-    this.behind.delete(top); this.busy.set(top, "pulling"); cx.notify();
-    cx.spawn(async (cx) => {
-      let fail = null;
-      try {
-        const r = await exec("bash", ["-c", PULL], { cwd: top, on, timeout: 300000 });
-        if (r.code !== 0) fail = (r.stdout + r.stderr).trim().split("\n").pop() || "pull failed";
-      } catch (e) { fail = String(e?.message ?? e); }
-      this.busy.delete(top);
-      if (fail) { this.errors.set(top, fail); cx.notify(); } else this.start(top, on, cx);
-    });
+            (cx) => (state === "starting" || behind ? null : r.main ? dev.startMain(r.top, on, cx) : dev.start(r.top, on, cx)), 11, true))));
   }
 
   chip(t, id, text, color, tip, act) {
@@ -303,7 +184,7 @@ export default class DevServers extends View {
   }
 
   answerChip(t, id, text, color, question, addr) {
-    return this.chip(t, id, text, color, `Answer ${text}: ${question}`, (cx) => this.answer(addr, text, cx));
+    return this.chip(t, id, text, color, `Answer ${text}: ${question}`, (cx) => dev.answer(addr, text, cx));
   }
 
   render(cx) {
@@ -313,16 +194,19 @@ export default class DevServers extends View {
     const on = shown?.machine ?? null;
     const { repo, list, own } = this.rows(cx);
     const say = (text) => div().px(10).py(8).text_size(11.5).text_color(t.dim).child(text);
-    const running = (list ?? []).filter((r) => this.server(r.top, on)?.state === "live").length;
+    const running = (list ?? []).filter((r) => dev.server(r.top, on)?.state === "live").length;
     const body = !shown ? [say("No space shown")]
       : list === null ? [say("Reading the repository…")]
-      : !list.length ? [say(!own ? "No folder here" : own.skipped ? "Windows folders (/mnt) aren't checked"
+      : !list.length ? [say(!own ? "No folder here" : own.failed ? "Repository lookup failed. Retrying…" : own.skipped ? "Windows folders (/mnt) aren't checked"
+          : own.script === undefined ? "Checking package.json…"
           : `No start or dev script in ${own.common ? "this repository's" : "this folder's"} package.json`)]
       : [h_flex().flex_none().h(22).px(8).gap(6).items_center().text_size(10.5)
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.dim).child((repo ?? base(list[0].top)).toUpperCase()))
           .when(running > 0, (e) => e.child(div().flex_none().text_color(t.ansi2).child(`${running} running`))),
          ...list.map((r, i) => this.row(t, r, on, shown.id, i, cx))];
     return v_flex().id("ports").size_full().bg(t.background).text_size(12)
+      .child(div().id("refresh-dev").px(10).py(4).text_size(11).text_color(t.muted).cursor_pointer()
+        .hover(s => s.text_color(t.accent)).on_click(() => dev.refresh()).child("Refresh dev scripts"))
       .child(v_flex().id("ports-list").flex_1().min_h(0).overflow_y_scroll().px(5).py(6).gap(2).children(body));
   }
 }

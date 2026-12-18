@@ -1,7 +1,6 @@
 // GitHub Actions workflow runs for the CI strip mod.
 import { exec } from "herdr";
-
-export const DEFAULT_REPO = "/home/fannar/projects/acquire";
+import { checkResult } from "./checks.js";
 
 const ORDER = ["fail", "running", "pass", "cancelled"];
 export const worse = (a, b) => (!a ? b : !b ? a : ORDER.indexOf(a) <= ORDER.indexOf(b) ? a : b);
@@ -37,13 +36,9 @@ async function githubSlug(cwd, on) {
 }
 
 export function runState(status, conclusion) {
-  const s = String(status ?? "").toLowerCase();
-  const c = String(conclusion ?? "").toLowerCase();
-  if (["failure", "timed_out", "action_required", "startup_failure"].includes(c)) return "fail";
-  if (c === "cancelled" || c === "stale") return "cancelled";
-  if (["in_progress", "queued", "pending", "waiting", "requested"].includes(s) && !c) return "running";
-  if (c === "success" || c === "neutral" || c === "skipped") return "pass";
-  return s === "completed" ? "pass" : "running";
+  const result = checkResult(status, conclusion);
+  if (result === "skipped") return "pass";
+  return result ?? (status?.toLowerCase() === "completed" ? "pass" : "running");
 }
 
 function shapeRun(x) {
@@ -61,14 +56,14 @@ function shapeRun(x) {
     durationSec: state === "running"
       ? Math.max(0, Math.floor((Date.now() - created) / 1000))
       : Math.max(0, Math.floor((updated - created) / 1000)),
-    url: x.url ?? x.html_url ?? "",
+    url: x.html_url || x.url || "",
     event: x.event || "",
   };
 }
 
 // Uses REST + ETag/If-None-Match when on github.com with a token (304 costs 0 rate-limit and
 // avoids spawning `gh` every poll), falling back to `gh run list` if unavailable.
-export async function fetchRuns(cwd = DEFAULT_REPO, on, { etag = null, force = false } = {}) {
+export async function fetchRuns(cwd, on, { etag = null, force = false } = {}) {
   const [slug, tok] = await Promise.all([githubSlug(cwd, on), authToken(on)]);
   if (slug && tok) {
     try {
@@ -96,7 +91,7 @@ export async function fetchRuns(cwd = DEFAULT_REPO, on, { etag = null, force = f
   return { unchanged: false, etag: null, runs: (Array.isArray(raw) ? raw : []).map(shapeRun) };
 }
 
-export async function fetchFailedJobs(runId, cwd = DEFAULT_REPO, on) {
+export async function fetchFailedJobs(runId, cwd, on) {
   const r = await exec("gh", ["run", "view", String(runId), "--json", "jobs"], { cwd, on, timeout: 25000 });
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || `gh exited ${r.code}`);
   const data = JSON.parse(r.stdout || "{}");
@@ -107,7 +102,7 @@ export async function fetchFailedJobs(runId, cwd = DEFAULT_REPO, on) {
   })).filter((j) => j.state === "fail");
 }
 
-export async function rerunFailed(runId, cwd = DEFAULT_REPO, on) {
+export async function rerunFailed(runId, cwd, on) {
   const r = await exec("gh", ["run", "rerun", String(runId), "--failed"], { cwd, on, timeout: 25000 });
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || `gh exited ${r.code}`);
 }

@@ -5,11 +5,13 @@
 // shows, as a raw -f string. Every minute, every 20s while CI runs or Copilot
 // reviews, and at once on a cache miss.
 import { exec, shared, setShared, window as app } from "herdr";
+import { checkState } from "./checks.js";
+import { threads } from "./freshness.js";
 
 const QUERY = `query($owner:String!,$repo:String!,$branch:String!){repository(owner:$owner,name:$repo){
 pullRequests(headRefName:$branch,first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state isDraft headRefOid updatedAt repository{nameWithOwner}
 reviewRequests(first:20){nodes{requestedReviewer{__typename ... on Bot{login}}}}
-reviewThreads(first:100){nodes{isResolved}}
+reviewThreads(first:100){totalCount nodes{isResolved}}
 commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}}
 timelineItems(last:40,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_EVENT,PULL_REQUEST_REVIEW]){nodes{__typename
 ... on ReviewRequestedEvent{requestedReviewer{... on Bot{login}}}
@@ -86,7 +88,6 @@ export function publishCi(key, s) {
   out[key] = { s, at: now };
   setShared("ci.prs", out);
 }
-const FAILED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
 const isCopilot = (login) => /copilot/i.test(login ?? "");
 
 // Red if anything failed, else yellow if anything still runs, else green (passed, skipped,
@@ -97,11 +98,9 @@ function checks(contexts, rollup) {
   if (!contexts.length) return null;
   let failed = 0, running = 0;
   for (const c of contexts) {
-    if (c.__typename === "CheckRun") {
-      if (c.status !== "COMPLETED") running++;
-      else if (FAILED.has(c.conclusion)) failed++;
-    } else if (FAILED.has(c.state)) failed++;
-    else if (c.state === "PENDING" || c.state === "EXPECTED") running++;
+    const result = checkState(c);
+    if (result === "fail") failed++;
+    else if (result === "running") running++;
   }
   const state = ROLLUP[rollup] ?? (failed ? "failed" : running ? "running" : "passed");
   return { state, failed, running, total: contexts.length };
@@ -125,7 +124,7 @@ function parse(json) {
     key: pr.repository?.nameWithOwner ? `${pr.repository.nameWithOwner}#${pr.number}` : null,
     ci: checks(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [], pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
     reviewing: pr.state === "OPEN" && (requested || last === "ReviewRequestedEvent"),
-    unresolved: (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved).length,
+    ...threads(pr.reviewThreads),
   };
 }
 
@@ -136,6 +135,13 @@ export class PullRequest {
 
   // Pure synchronous key sync for render() so space switches show cached PR data without spawning I/O.
   syncKey(where, branch) {
+    const generation = shared("prs.refresh");
+    if (this.generation !== generation) {
+      this.generation = generation;
+      this.busy.clear();
+      for (const read of this.reads.values()) read.at = 0;
+      this.at = 0;
+    }
     const key = where && branch ? JSON.stringify([where.cwd, where.on, branch]) : null;
     if (key !== this.key) {
       const kept = this.reads.get(key);
@@ -165,21 +171,26 @@ export class PullRequest {
     const p = this.data;
     const row = p?.key && inbox && inbox.on === where.on && inbox.items?.[p.key];
     const lastRead = this.reads.get(key);
-    if (!pushed && !behind && row && p.state === "OPEN" && !p.stale && p.oid && row.oid === p.oid &&
+    if (this.at && !pushed && !behind && row && !inbox.stale && p.state === "OPEN" && !p.stale && p.oid && row.oid === p.oid &&
         row.updated === p.updated && row.checks === (CI[p.ci?.state] ?? null) && !p.reviewing &&
-        !row.reviewing && row.draft === p.draft && row.unresolved === p.unresolved && p.ci?.state !== "running" &&
+        !row.reviewing && row.draft === p.draft && row.unresolved === p.unresolved && row.incomplete === p.incomplete && p.ci?.state !== "running" &&
         inbox.at > this.at && Date.now() - inbox.at < SLOW && lastRead && Date.now() - lastRead.at < 300000) {
       this.at = inbox.at;
+      this.data = lastRead.data = { ...p, success: inbox.at };
+      if (!rendering) cx.notify();
       return;
     }
     const started = Date.now();
-    this.busy.add(key); this.at = Date.now();
+    const generation = this.generation;
+    this.busy.add(key); this.at = started;
     cx.spawn(async (cx) => {
       let data = null;
       try {
         data = await queryBranchPr(where, branch);
       } catch { /* Keep the last confirmed result for this exact checkout. */ }
+      if (generation !== shared("prs.refresh")) return;
       this.busy.delete(key);
+      if (data?.url) data.success = started;
       if (!data) {
         const previous = this.reads.get(key)?.data;
         if (previous?.url) data = { ...previous, stale: true };

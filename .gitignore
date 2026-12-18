@@ -9,6 +9,7 @@
 !/programs.json
 !/AGENTS.local.md
 !/README.md
+!/ideas.md
 !/THIRD_PARTY_NOTICES.md
 !/LICENSES/
 !/layouts/
@@ -23,6 +24,8 @@ local.json
 
 # Herdr's own layouts: read-only, replaced on every start
 /layouts/.state/
+/layouts/local-*.json
+/layouts/local-*.svg
 /layouts/main.json
 /layouts/terminals.json
 /layouts/win98.json
@@ -31,6 +34,7 @@ local.json
 # Herdr's own themes (shipped, upgraded while unedited)
 /themes/atom-one-dark.json
 /themes/win98.json
+/themes/herdr-preview-*.json
 
 # Herdr's own mods (listed in installed.json), replaced on every start
 /mods/agents/

@@ -5,9 +5,8 @@
 //
 // Themes in themes-library/ (beside themes/) are listed too. Herdr's Settings
 // draws every theme in themes/ and gives up past a few dozen, so the library
-// keeps the rest out of its sight: previewing or picking one copies it into
-// themes/, and each time the theme browser opens
-// it removes library copies that no layout uses.
+// keeps the rest out of its sight. Only an explicit pick installs a library
+// theme under its real name. Previews have a reserved, Git-ignored prefix.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -16,12 +15,14 @@ import {
   notify, window as appWindow, appHome, shared, setShared, layout, checking, writeTextFile,
 } from "herdr";
 import * as fs from "fs/promises";
+import { machine } from "./machine.js";
 
 const ROW = 34;
 const SHOWN = 11;
 const PREVIEW_MS = 160;
 const RECENT = 6;
 const LIBRARY = "themes-library";
+const PREVIEW = "herdr-preview-";
 const PRESETS = ["graphite", "ink", "moss", "paper"];
 
 const folder = (sub) => `${appHome()}/${sub}`;
@@ -176,14 +177,13 @@ export default class Palette extends View {
     this.input = this.commandInput;
     this.filter();
     this.library = null;
-    this.installed = new Set();
     this.installing = new Map();
     this.favorites = favoriteThemes();
     this.overlay = p?.overlay ?? props()?.overlay;
     if (checking()) return;
     cx.spawn(async (cx) => {
-      const mods = await modPalettes();
-      if (JSON.stringify(mods) === JSON.stringify(initialMods)) return;
+      const [mods, config] = await Promise.all([modPalettes(), machine()]);
+      this.config = config;
       cachedMods = mods;
       this.entries = this.commandEntries(mods);
       if (this.mode !== "commands") return;
@@ -210,64 +210,64 @@ export default class Palette extends View {
     return lib;
   }
 
-  // Removes unedited library copies from themes/ that no layout or setting names.
+  // Never infer ownership from matching colors: someone may have installed that theme.
   async sweep() {
     const s = settings();
     const used = new Set([s.theme, s.theme_light, s.theme_dark, ...Object.values(this.originalPicks)].filter(Boolean));
     const files = [`${folder("")}settings.json`];
-    for (const sub of ["layouts", "layouts/.state"]) {
-      try { files.push(...(await fs.readdir(folder(sub))).filter((f) => f.endsWith(".json")).map((f) => `${folder(sub)}/${f}`)); } catch {}
-    }
-    for (const file of files) {
-      try {
-        for (const m of (await fs.readFile(file, "utf8")).matchAll(/"theme"\s*:\s*("[^"]*"|\{[^}]*\})/g)) {
-          for (const q of m[1].matchAll(/"([^"]*)"/g)) used.add(q[1]);
-        }
-      } catch {}
-    }
-    let installed = [];
-    try { installed = await fs.readdir(folder("themes")); } catch {}
+    let installed;
+    try {
+      installed = (await fs.readdir(folder("themes"))).filter(f => f.startsWith(PREVIEW) && f.endsWith(".json"));
+      if (!installed.length) return;
+      for (const sub of ["layouts", "layouts/.state"]) {
+        files.push(...(await fs.readdir(folder(sub))).filter(f => f.endsWith(".json")).map(f => `${folder(sub)}/${f}`));
+      }
+      for (const file of files) {
+        JSON.parse(await fs.readFile(file, "utf8"), (_, value) => {
+          if (typeof value === "string" && value.startsWith(PREVIEW)) used.add(value);
+          return value;
+        });
+      }
+    } catch { return; } // Unknown references: leave every preview in place.
     for (const f of installed) {
-      const name = f.slice(0, -5);
-      const lib = this.library?.get(name);
-      if (!f.endsWith(".json") || !lib || used.has(name)) continue;
+      const alias = f.slice(0, -5), name = alias.slice(PREVIEW.length);
+      const lib = this.library.get(name);
+      if (!lib || used.has(alias) || localStorage.getItem(`preview:${alias}`) !== name) continue;
       const path = `${folder("themes")}/${f}`;
       try {
         if (await fs.readFile(path, "utf8") !== lib.text) continue;
-        if (!this.installed.has(name) && !this.installing.has(name) && name !== this.applied && name !== this.original) await fs.unlink(path);
+        if (this.installing.has(alias) || alias === this.applied || alias === this.original) continue;
+        await fs.unlink(path);
+        localStorage.removeItem(`preview:${alias}`);
       } catch {}
     }
   }
 
   // Copies a library theme into themes/ and waits for Herdr to load it.
-  async install(name, cx) {
-    if (this.installing.has(name)) return this.installing.get(name);
-    if (themes().some((t) => t.name === name)) return true;
+  async install(name, keep, cx) {
+    if (themes().some(t => t.name === name)) return name;
     const lib = this.library?.get(name);
-    if (!lib) return false;
-    const work = this.copyTheme(lib, cx);
-    this.installing.set(name, work);
-    try { return await work; } finally { this.installing.delete(name); }
+    if (!lib) return null;
+    const target = keep ? name : PREVIEW + name;
+    if (this.installing.has(target)) return this.installing.get(target);
+    const work = this.copyTheme(lib, target, cx);
+    this.installing.set(target, work);
+    try { return await work; } finally { this.installing.delete(target); }
   }
 
-  async copyTheme(lib, cx) {
-    const path = `${folder("themes")}/${lib.name}.json`;
+  async copyTheme(lib, name, cx) {
+    const path = `${folder("themes")}/${name}.json`;
     try {
-      if (!await fs.exists(path)) await writeTextFile(path, lib.text, null);
-    } catch { return false; }
-    const name = lib.name;
-    this.installed.add(name);
+      if (!await fs.exists(path)) {
+        await writeTextFile(path, lib.text, null);
+        if (name !== lib.name) localStorage.setItem(`preview:${name}`, lib.name);
+      } else if (name !== lib.name && await fs.readFile(path, "utf8") !== lib.text) return null;
+    } catch { return null; }
     for (let i = 0; i < 60; i++) {
-      if (themes().some((t) => t.name === name)) return true;
+      if (themes().some(t => t.name === name)) return name;
       await cx.sleep(i < 5 ? 16 : 50);
     }
-    return false;
-  }
-
-  // Forgets a copy this palette made. Its file stays until the next sweep: deleting it
-  // while Herdr may still be switching away from it leaves the layout naming a missing theme.
-  drop(name) {
-    if (name !== this.applied) this.installed.delete(name);
+    return null;
   }
 
   // Esc and clicks outside both end here; revert's commands run before its first await.
@@ -326,6 +326,21 @@ export default class Palette extends View {
       out.push({ ...e, id, key: bound.get(id), hay: `${e.title} ${e.about ?? ""} ${e.command ?? ""} ${e.words ?? ""}`.toLowerCase() });
     };
     add({ id: "themes", title: "Browse themes…", about: "Preview the installed and library themes and pick one", pick: (cx) => this.enterThemes(cx) });
+    const cfg = this.config;
+    if (cfg?.error) {
+      add({ id: "machine-error", title: "Machine: Invalid configuration", about: cfg.error,
+        pick: () => notify({ title: "Machine configuration", body: cfg.error, level: "error" }) });
+    } else if (cfg) {
+      add({ title: `Machine: Start ${cap(cfg.agent)}`, about: `Preferred agent for ${cfg.profile} in a new tab`,
+        command: "tab.new", args: { argv: [cfg.agent] } });
+      if (cfg.layout && layouts().includes(cfg.layout)) {
+        add({ title: `Layout: ${cfg.layout}`, about: `Preferred ${cfg.profile} layout`, words: "machine",
+          command: "layout.switch", args: { name: cfg.layout } });
+      } else if (cfg.layout) {
+        add({ id: "missing-layout", title: `Machine: Missing layout ${cfg.layout}`, about: "Check machine.local.json",
+          pick: () => notify({ title: "Layout unavailable", body: `No layout named ${cfg.layout}`, level: "warning" }) });
+      }
+    }
     const lay = shared("spaceLayouts.profiles");
     for (const name of lay?.names ?? []) {
       add({ id: `layout-apply:${name}`, title: `Space layout: ${name}`, about: `${name === lay.default ? "The default. " : ""}Builds it in this tab if it's a lone shell, else in a new tab`,
@@ -342,6 +357,7 @@ export default class Palette extends View {
         pick: () => { askLayouts("default", { name }); this.dismiss(); } });
     }
     for (const m of mods) {
+      if ((m.mod === "jira-sprint" && cfg?.jira === false) || (m.mod === "ai-usage" && cfg?.aiUsage === false)) continue;
       const known = byName.get(m.command);
       if (!known && !m.command.startsWith(`${m.mod}.`)) continue;
       add({ title: m.title, about: `From the ${m.mod} mod`, command: m.command, args: m.args, words: `${m.words} ${m.mod}` });
@@ -416,7 +432,7 @@ export default class Palette extends View {
       ...(name ? [{ id: "save", title: `Save as "${name}"`, about: names.includes(name) ? "Replaces it" : "A new profile", save: name }] : []),
       ...names.filter((n) => n !== name && n.toLowerCase().includes(q)).map((n) => ({ id: `save:${n}`, title: `Replace "${n}"`, about: "Saves this tab over it", save: n })),
     ];
-    this.at = 0;
+    this.at = name && !names.includes(name) ? 0 : -1;
     this.top = 0;
   }
 
@@ -428,7 +444,7 @@ export default class Palette extends View {
   move(delta, cx) {
     const n = this.list.length;
     if (!n) return;
-    this.at = (this.at + delta + n) % n;
+    this.at = this.at < 0 ? (delta > 0 ? 0 : n - 1) : (this.at + delta + n) % n;
     this.reveal();
     this.moved(cx);
   }
@@ -466,6 +482,7 @@ export default class Palette extends View {
       this.loadingLibrary = true;
       cx.spawn(async (cx) => {
         this.library = await this.loadLibrary();
+        await this.sweep();
         this.loadingLibrary = false;
         if (this.mode === "themes") {
           const previous = this.list[this.at]?.id;
@@ -473,7 +490,6 @@ export default class Palette extends View {
           if (this.input.value() && previous !== this.list[this.at]?.id) this.moved(cx);
           cx.notify();
         }
-        await this.sweep();
       });
     }
   }
@@ -497,7 +513,7 @@ export default class Palette extends View {
   // Installed themes and the library's, this appearance's first; keeps the highlighted one.
   buildThemes() {
     const keep = this.list?.[this.at]?.theme?.name ?? this.original;
-    const installed = themes();
+    const installed = themes().filter(t => !t.name.startsWith(PREVIEW));
     const names = new Set(installed.map((t) => t.name));
     const rank = (t) => this.favorites.has(t.name) ? -1 : PRESETS.includes(t.name) ? PRESETS.indexOf(t.name) : PRESETS.length;
     const all = [...installed, ...[...(this.library?.values() ?? [])].filter((t) => !names.has(t.name))]
@@ -550,14 +566,16 @@ export default class Palette extends View {
   async applyTheme(t, g, keep, cx) {
     const stale = () => g !== this.gen || this.mode !== "themes" || this.kept;
     if (stale()) return;
-    const ready = await this.install(t.name, cx);
-    if (stale()) return this.drop(t.name);
-    if (!ready) {
+    const name = await this.install(t.name, keep, cx);
+    if (stale()) return;
+    if (!name) {
       if (keep) notify({ title: `Couldn't install ${t.name}`, body: `Check the theme file in ${LIBRARY}/.`, level: "error" });
       return;
     }
-    if (!await this.setAppearance(t.light ? "light" : "dark", cx, g, keep) || stale()) return this.drop(t.name);
-    if (this.applied !== t.name) this.show(t);
+    if (!await this.setAppearance(t.light ? "light" : "dark", cx, g, keep) || stale()) return;
+    const other = t.light ? "dark" : "light";
+    if (keep && this.touched.has(other) && this.originalPicks[other]) run("app.theme", { name: this.originalPicks[other] });
+    if (this.applied !== name) this.show({ name, light: t.light });
     if (keep) {
       this.kept = true;
       this.dismiss();
@@ -565,11 +583,9 @@ export default class Palette extends View {
   }
 
   show({ name, light }) {
-    const was = this.applied;
     run("app.theme", { name });
     this.touched.add(light ? "light" : "dark");
     this.applied = name;
-    this.drop(was);
   }
 
   // Puts back the theme picks and appearance at once: close() only gets 250 ms,
@@ -584,7 +600,6 @@ export default class Palette extends View {
     }
     this.touched.clear();
     this.applied = this.original;
-    for (const name of [...this.installed]) this.drop(name);
     const appearance = this.appearance;
     if (!appearance.pending && appearance.current === appearance.original) return;
     try {
@@ -741,7 +756,7 @@ export default class Palette extends View {
         this.wheel -= steps * ROW;
         this.top = Math.max(0, Math.min(this.top - steps, n - SHOWN));
         const at = Math.max(this.top, Math.min(this.at, this.top + SHOWN - 1));
-        if (at !== this.at) {
+        if (this.at >= 0 && at !== this.at) {
           this.at = at;
           this.moved(cx);
         }
@@ -777,7 +792,7 @@ export default class Palette extends View {
         h_flex().items_center().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(themesMode ? "Themes" : saveMode ? "Save space layout" : "Commands"))
           .child(div().flex_1().text_size(11.5).text_color(t.dim).child(n ? `${this.at + 1} / ${n}` : ""))
-          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "f: l: d: filter · ↑↓ preview · Enter keep · Ctrl+Enter ★ · Esc undo · ⌫ back" : saveMode ? "Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
+          .child(div().text_size(11).text_color(t.dim).child(themesMode ? "f: l: d: filter · ↑↓ preview · Enter keep · Ctrl+Enter ★ · Esc undo · ⌫ back" : saveMode ? "↑↓ select · Enter save · Esc close · ⌫ back" : "↑↓ move · Enter run · Esc close")),
       )
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)

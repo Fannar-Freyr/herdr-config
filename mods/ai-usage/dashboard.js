@@ -1,6 +1,6 @@
 import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { checking, focused, props, run, settings, shared, theme, window as appWindow } from "herdr";
+import { checking, focused, run, settings, shared, theme, window as appWindow } from "herdr";
 import { readUsage, releaseReads, sessionAgents } from "./source.js";
 import { customDates, iso, period, RANGES } from "./period.js";
 import { report } from "./report.js";
@@ -81,10 +81,9 @@ function donut(t, activity, reveal) {
 }
 
 export class Dashboard {
-  init(cx) {
+  init(cx, initial) {
     this.offset = 0;
     this.day = null;
-    const initial = props() ?? {};
     this.hour = Date.now() - initial.at < 15000 ? initial.hour ?? null : null;
     this.range = this.hour === null ? "work" : "today";
     this.dates = period(this.range).dates;

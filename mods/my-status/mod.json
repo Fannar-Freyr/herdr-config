@@ -18,6 +18,13 @@
       "command": "my-status.notes",
       "args": {},
       "words": "scratchpad notes editor memo"
+    },
+    {
+      "title": "Refresh all PR information",
+      "group": "GitHub",
+      "command": "my-status.refresh-prs",
+      "args": {},
+      "words": "pull requests inbox checks reviews"
     }
   ]
 }

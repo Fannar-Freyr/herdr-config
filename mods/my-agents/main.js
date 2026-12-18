@@ -1,8 +1,9 @@
+import { title } from "./label.js";
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, nextCommand, notify } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, nextCommand, notify, checking } from "herdr";
 
 // What a machine is called on screen; its real name (for hc and addresses) stays.
 const machineLabel = (m) => ({ localhost: "WSL" })[m] ?? m;
@@ -28,12 +29,6 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
-// Drops what an agent puts before its title: a status glyph or spinner and the separator
-// after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking "[ ! ] " / "[ . ] " mark.
-// Stops at an opening bracket or quote, so a title that starts with one ("[web] login") keeps it,
-// and at an emoji ("🔴 login", "❤️ deploy"), except for known status marks.
-const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
-
 function leadPanes(all) {
   const leads = new Map();
   for (const p of all) {
@@ -45,14 +40,6 @@ function leadPanes(all) {
   return leads;
 }
 
-function title(tab, l) {
-  const prog = l?.program?.name;
-  const live = clean(l?.title);
-  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-  const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
-}
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
@@ -95,6 +82,7 @@ export default class Agents extends View {
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
+    if (checking()) return;
     cx.timer.every(30000, (cx) => cx.notify());
     // Local patch: "attention" (ctrl-shift-j) does what a click on the top row in "Needs you"
     // does, else on the top row in "Done". `this.attention` is set at each draw.
@@ -104,11 +92,16 @@ export default class Agents extends View {
         const c = await nextCommand();
         if (c === "cycle") this.cycle();
         if (c !== "attention") continue;
-        if (this.attention) run("pane.focus", { pane: this.attention });
+        if (this.attention) this.visit(this.attention);
         else notify({ title: "No agent needs you", level: "info", timeout: 2000 });
         cx.notify();
       }
     });
+  }
+
+  visit(row) {
+    if (row.pane) run("pane.focus", { pane: row.pane });
+    else this.peek(row.address);
   }
 
   // Goes to the active row after the focused one. A done agent turns idle once looked at and
@@ -120,14 +113,14 @@ export default class Agents extends View {
       notify({ title: "No active agents", level: "info", timeout: 2000 });
       return;
     }
-    const pane = focused()?.pane;
-    const here = rows.find((r) => r.pane === pane);
+    const f = focused();
+    const here = rows.find(r => r.address === f?.terminal) ?? rows.find(r => r.pane && r.pane === f?.pane);
     let next;
     if (here?.active) next = active[(active.indexOf(here) + 1) % active.length];
     else if (here && here.address === this.cycled?.address) next = active[this.cycled.index % active.length];
     else next = rows.find((r, i) => r.active && i > rows.indexOf(here)) ?? active[0];
     this.cycled = { address: next.address, index: active.indexOf(next) };
-    run("pane.focus", { pane: next.pane });
+    this.visit(next);
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -261,6 +254,7 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
+    const byAddress = new Map(list.map(a => [a.address, a]));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
@@ -282,15 +276,18 @@ export default class Agents extends View {
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
-    setAgentOrder(list.map((a) => a.address));
-    this.attention = (list.find((a) => rankOf(a) === RANK.blocked) ?? list.find((a) => rankOf(a) === RANK.done))?.pane ?? null;
-    // For "cycle": every row in list order, and which are active (their section isn't Idle).
-    this.cycleRows = list.filter((a) => a.pane).map((a) => ({ address: a.address, pane: a.pane, active: rankOf(a) > RANK.idle }));
+    const navigation = new Map();
+    const include = (address, rank) => {
+      if (navigation.has(address)) return;
+      navigation.set(address, { address, pane: byAddress.get(address)?.pane, rank, active: rank > RANK.idle });
+    };
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
+      include(a.address, collapsed || this.folded.has(a.address) ? rankOf(a) : this.rank(a));
       if (this.folded.has(a.address)) return [r];
+      for (const { t: kid } of subs) include(kid.address, RANK[kidStatus(kid, this.listed)] ?? 0);
       return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
     };
 
@@ -462,6 +459,9 @@ export default class Agents extends View {
     const rows = collapsed
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+    this.cycleRows = [...navigation.values()];
+    this.attention = this.cycleRows.find(r => r.rank === RANK.blocked) ?? this.cycleRows.find(r => r.rank === RANK.done);
+    setAgentOrder(this.cycleRows.filter(r => r.pane).map(r => r.address));
 
     return v_flex()
       .size_full()

@@ -18,6 +18,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, closeOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
+import { machine } from "./machine.js";
 import { distroWatch, inDistro } from "./distro-watch.js";
 import Menu, { any, height } from "./menu.js";
 import Naming from "./naming.js";
@@ -30,6 +31,7 @@ import * as git from "./git.js";
 import * as write from "./write.js";
 import * as checkout from "./checkout.js";
 import * as prs from "./prs.js";
+import { freshness, threadCount, threadTip } from "./freshness.js";
 import { sections, isFolded } from "./refs.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
 
@@ -179,6 +181,10 @@ export default class GitPanel extends View {
     }
     this.prsOnly = p?.prsOnly === true;
     this.compact = p?.compact === true;
+    if (!checking()) cx.spawn(async cx => {
+      this.jira = (await machine()).jira;
+      cx.notify();
+    });
     if (this.prsOnly) {
       this.pending = {};
       this.tasks = [];
@@ -372,6 +378,12 @@ export default class GitPanel extends View {
     if (app()?.active === false || app()?.visible === false) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
     if (!this.shows()) return;
+    const generation = shared("prs.refresh");
+    if (this.hubGeneration !== generation) {
+      this.hubGeneration = generation;
+      this.hubAt = 0;
+      this.forceHub = true;
+    }
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
     // (`graph()`), and this is for the rest.
     if (!this.compact && this.view === "graph" && this.nearEnd(true)) this.loadMore(cx);
@@ -1684,7 +1696,8 @@ export default class GitPanel extends View {
       const left = b.x - W - 10 >= 8 ? b.x - W - 10 : b.x + b.width + 10;
       this.closeCard();
       const id = openOverlay({ mod: "pr-card", kind: "popup", width: 360, at: { x: left, y: Math.max(8, b.y - 8) },
-        props: { pr: p, on: this.on, row: { x: b.x, y: b.y, width: b.width, height: b.height } } });
+        props: { pr: p, on: this.on, at: prs.get(this.on)?.success, stale: Boolean(prs.get(this.on)?.error),
+          row: { x: b.x, y: b.y, width: b.width, height: b.height } } });
       setShared("pr-card.open", { url: p.url, id });
     });
   }
@@ -1723,6 +1736,7 @@ export default class GitPanel extends View {
 
   prSection(t, standalone = false) {
     const open = standalone || !this.folded.prs, r = prs.get(this.on), data = r?.data, mine = this.prTab === "mine";
+    const fresh = freshness(r?.success, r?.error);
     const tab = (id, label) => {
       const n = data?.[id]?.length, on = this.prTab === id;
       return h_flex().id(`git-prs-${id}`).h(22).px(7).gap(5).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
@@ -1747,7 +1761,7 @@ export default class GitPanel extends View {
       CHANGES_REQUESTED: ["Changes requested", t.ansi1, true],
       REVIEW_REQUIRED: ["Review required", t.dim, false],
     };
-    const jira = shared("jira.summary");
+    const jira = this.jira ? shared("jira.summary") : null;
     const localSpaces = spaces().filter((s) => s.machine === this.on);
     const row = (p, i) => {
       const decision = !mine && p.review === "REVIEW_REQUIRED" ? null : decisions[p.review];
@@ -1758,7 +1772,7 @@ export default class GitPanel extends View {
       const key = parsed?.jira ?? p.keys.find((k) => jira?.tickets?.[k] || p.tickets[k]) ??
         p.keys.find((k) => p.title.includes(k) || p.branch?.includes(k));
       const ticket = jira?.tickets?.[key];
-      const jiraUrl = key && (jira?.site ? `${jira.site}/browse/${key}` : p.tickets[key]);
+      const jiraUrl = this.jira && key && (jira?.site ? `${jira.site}/browse/${key}` : p.tickets[key]);
       const ticketPattern = key && new RegExp(`(?:^|[^A-Z0-9])${key}(?![A-Z0-9])`, "i");
       const matches = ticketPattern?.test(p.branch ?? "") ? localSpaces.filter((s) => s.branch === p.branch) : [];
       const space = matches.length === 1 ? matches[0] : null;
@@ -1772,9 +1786,9 @@ export default class GitPanel extends View {
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(p.draft ? t.muted : t.foreground).child(parsed ? parsed.subject : p.title))
           .when(p.reviewing, (e) => e.child(div().id(`git-pr-copilot-${this.prTab}-${i}`).flex_none().tooltip("Copilot is reviewing")
             .child(svg(ICON("copilot")).size(13).text_color(t.foreground).loop("opacity", { from: 0.35, to: 1, period: 1100 }))))
-          .when(p.unresolved > 0, (e) => e.child(h_flex().id(`git-pr-threads-${this.prTab}-${i}`).flex_none().gap(3).items_center().text_size(11).text_color(t.foreground)
-            .tooltip(`${p.unresolved} unresolved review ${p.unresolved === 1 ? "thread" : "threads"}`)
-            .child(svg(ICON("comment")).size(12)).child(String(p.unresolved))))
+          .when(p.unresolved > 0 || p.incomplete, (e) => e.child(h_flex().id(`git-pr-threads-${this.prTab}-${i}`).flex_none().gap(3).items_center().text_size(11).text_color(t.foreground)
+            .tooltip(threadTip(p))
+            .child(svg(ICON("comment")).size(12)).child(threadCount(p))))
           .when(Boolean(p.checks), (e) => e.child(div().flex_none().w(7).h(7).rounded(4).bg(checkColor(t, p.checks)))))
         .when(Boolean(key), (e) => e.child(h_flex().gap(5).items_center().min_w(0)
           .when(Boolean(parsed), (el) => el.child(div().flex_shrink(1).min_w(0).truncate().px(5).h(17).flex().items_center().rounded(4)
@@ -1837,8 +1851,10 @@ export default class GitPanel extends View {
           .child(svg(CHROME(open ? "chevron-down" : "chevron-right")).size(11))))
         .child(tab("review", "Review")).child(tab("mine", "Mine"))
         .child(div().flex_1())
-        .when(open, (e) => e.child(this.button(t, "git-prs-refresh", ICON("fetch"), r?.error && data ? `Last read failed: ${r.error}` : "Read pull requests again",
-          (cx) => this.readPrs(cx), { spin: Boolean(r?.loading) }))))
+        .when(open && Boolean(data), e => e.child(div().id("git-prs-time").text_size(10).text_color(fresh.stale ? t.ansi3 : t.dim)
+          .tooltip(fresh.tip).child(fresh.stale ? "Stale" : fresh.time.slice(0, 5))))
+        .when(open, (e) => e.child(this.button(t, "git-prs-refresh", ICON("fetch"), `Refresh all PR information\n${fresh.tip}${r?.error ? `: ${r.error}` : ""}`,
+          (cx) => { setShared("prs.refresh", Date.now()); this.readPrs(cx); }, { spin: Boolean(r?.loading) }))))
       .when(standalone, (e) => e.child(div().flex_none().h(1).bg(t.border)))
       .when(open, (e) => e.child(div().flex_1().min_h(0).relative()
         .when(empty, (el) => el.child(emptyState()))

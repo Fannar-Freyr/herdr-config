@@ -200,6 +200,7 @@ export default class FileEditor extends View {
   // The pane is going (or the app): what was typed is kept for the next time.
   async close() {
     if (this.menu) return;
+    this.closed = true;
     this.store();
     if (this.tab) this.say(null);
     await Promise.all(this.docs.map(d => this.clearMarkdown(d)));
@@ -269,10 +270,12 @@ export default class FileEditor extends View {
           const side = this.sides.indexOf(d.side) === 1 ? { side: 1 } : {};
           if (d.of) return { path: d.path, on: d.on, page: true, ...side };
           const cell = this.csvReplacement(d);
-          const draft = cell ? d.text.slice(0, cell.range.start) + cell.insert + d.text.slice(cell.range.end) : d.text;
+          // A window close can precede the final native change callback.
+          const text = this.closed && d.state && !d.readonly ? d.state.value() : d.text;
+          const draft = cell ? text.slice(0, cell.range.start) + cell.insert + text.slice(cell.range.end) : text;
           return { path: d.path, on: d.on, preview: d.preview, wrap: d.wrap, pinned: d.pinned, temporary: d.temporary, ...side,
             ...(d.csvWidths ? { csvWidths: d.csvWidths } : {}),
-            ...(d.dirty || Boolean(cell) ? { draft, base: d.base } : {}) };
+            ...(d.dirty || text !== d.text || Boolean(cell) || d.savingText != null ? { draft, base: d.base, savingText: d.savingText } : {}) };
         }),
       }));
     } catch (e) { console.log(`${MOD}: could not keep the open files: ${e}`); }
@@ -350,6 +353,7 @@ export default class FileEditor extends View {
       base: o.base ?? null, // the file's text as last read or saved: what a save must still find there. null: no file
       text: draft ?? "", prev: draft ?? "", // preserve a restored draft even before the file is read
       dirty: draft !== null && draft !== (o.base ?? null), readonly: null, // or why, as the pane says it
+      recovered: draft !== null, savingText: o.savingText,
       preview: Boolean(o.preview), error: null,
       info: null, stats: null, media: null, mediaError: null, page: 1, csvPage: 0, csvColumnPage: 0,
       csvWidths: o.csvWidths && typeof o.csvWidths === "object" ? o.csvWidths : null,
@@ -396,10 +400,15 @@ export default class FileEditor extends View {
         d.readonly = long ? "Read-only: the file is too large to edit here"
           : d.on && text?.includes("\ufffd") ? "Read-only: the file is not plain UTF-8 text" : null;
         const shown = draft ?? (long ? text.slice(0, MOST) + "\n… (cut short)" : text);
-        d.base = draft !== null ? o.base ?? null : text;
+        // A write can land after the pane closed. Keep later keystrokes against that new base.
+        const landed = draft !== null && (text === draft || text === o.savingText);
+        d.base = draft !== null && !landed ? o.base ?? null : text;
+        d.savingText = undefined;
         d.text = d.prev = shown;
         if (!long || draft !== null) this.textStats(d, draft ?? text);
         d.dirty = draft !== null && draft !== d.base;
+        d.recovered = d.dirty;
+        if (landed) this.store();
         // The file moved on while the unsaved text waited.
         if (draft !== null && text !== d.base) { if (text === null) { d.base = null; d.notice = "gone"; } else { d.notice = "changed"; d.disk = text; } }
         const t = theme(), ext = d.name.includes(".") ? d.name.split(".").pop().toLowerCase() : "txt";
@@ -451,6 +460,7 @@ export default class FileEditor extends View {
     d.prev = d.text;
     d.text = text;
     const dirty = !d.readonly && text !== d.base;
+    if (!dirty) d.recovered = false;
     if (dirty) d.temporary = false;
     const searching = d.side.find.open && this.shown(d);
     if (searching) this.search(false, d.side);
@@ -723,7 +733,7 @@ export default class FileEditor extends View {
     const sel = d.state.selected_range();
     d.base = d.text = d.prev = text;
     this.textStats(d);
-    d.dirty = false; d.notice = null; d.disk = null;
+    d.dirty = false; d.recovered = false; d.notice = null; d.disk = null;
     d.state.set_value(text);
     const indent = indentOf(d);
     d.state.set_tab_size(indent.size, indent.hard);
@@ -850,24 +860,33 @@ export default class FileEditor extends View {
     if (!d?.state || d.readonly || d.saving || !d.dirty) return;
     const text = d.state.value();
     d.saving = true;
+    d.savingText = text;
+    this.store();
     cx.spawn(async cx => {
       try {
         if (d.on) await remote.write(d.path, d.on, text, d.base); else await writeTextFile(d.path, text, d.base);
+        if (this.closed) return;
         d.base = text;
         d.dirty = d.state.value() !== text;
+        d.recovered = false;
         d.notice = null; d.disk = null;
         this.measure(d, cx);
-        this.store();
       } catch (e) {
+        if (this.closed) return;
         // Refused: the file is not what was read. See what it is now, and ask.
         const disk = await readTextFile(d.path, { on: d.on }).catch(() => undefined);
+        if (this.closed) return;
         if (disk === null) { d.base = null; d.notice = "gone"; }
         else if (typeof disk === "string" && disk !== d.base) { d.notice = "changed"; d.disk = disk; }
         else notify({ title: `Couldn't save “${d.name}”`, body: String(e?.message ?? e), level: "error" });
       } finally {
-        d.saving = false;
-        if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
-        cx.notify();
+        if (!this.closed) {
+          d.saving = false;
+          d.savingText = undefined;
+          this.store();
+          if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
+          cx.notify();
+        }
       }
     });
   }
@@ -2049,6 +2068,7 @@ export default class FileEditor extends View {
     const empty = text => v_flex().id(`fe-empty-${k}`).flex_1().min_h(0).items_center().justify_center().p(24).text_size(13).text_color(t.dim)
       .on_mouse_down("left", () => this.handle.focus()).child(text);
     const acts = this.acts(t, side, d);
+    const recovered = this.of(side).filter(o => o.recovered && o.dirty);
     return v_flex().id(`fe-side-${k}`).relative().min_w(0).min_h(0)
       // A press anywhere on a side brings the keyboard's commands to it.
       .on_mouse_down("left", (_e, cx) => { if (this.cur !== side) { this.enter(side); cx.notify(); } })
@@ -2056,6 +2076,11 @@ export default class FileEditor extends View {
       .on_mouse_down("back", (_e, cx) => { this.cycle(-1, cx, side); cx.notify(); })
       .on_mouse_down("forward", (_e, cx) => { this.cycle(1, cx, side); cx.notify(); })
       .child(this.strip(t, side, narrow ? [] : acts))
+      .when(recovered.length > 0, el => el.child(h_flex().id(`fe-recovered-${k}`).h(30).flex_none().px(8).gap(4).items_center()
+        .overflow_x_scroll().border_b(1).border_color(t.border)
+        .child(div().flex_none().text_size(12).text_color(t.ansi3).child("Recovered drafts"))
+        .children(recovered.map(o => this.button(t, `fe-recover-${o.n}`, o.name, o.on ? `${o.on}: ${o.path}` : o.path,
+          cx => this.show(o, cx), { on: o === d })))))
       .when(narrow && acts.length > 0, el => el.child(h_flex().id(`fe-acts-${k}`).h(30).flex_none().px(6).gap(2).items_center().justify_end()
         .border_b(1).border_color(t.border).overflow_hidden().children(acts)))
       .when(Boolean(d?.state && d.markdown && !d.preview && !d.readonly), el => el.child(this.tools(t, side)))

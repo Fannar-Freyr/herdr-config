@@ -1,4 +1,4 @@
-// The dialogs over a screen. Before a fix is pushed, a review posted, a PR merged or a ticket's comments sent, a card a
+// The dialogs over a screen. Before a review is posted, a PR merged or a ticket's comments sent, a card a
 // little above the middle of the pane says what will happen: y goes ahead, n or esc cancels.
 // After a merge, a card says it's done and offers what's next. The pane behind is dimmed and
 // takes no clicks while one is open.
@@ -12,13 +12,15 @@ import { eventsFor } from "../review.js";
 export function pendingConfirm(v) {
   const pr = v.pr;
   if (!pr) return null;
-  if (v.phase === "fix" && v.fix?.confirm && v.fix.phase === "ready") return {
-    title: "Push the fix?",
-    text: `Commits the fix as "Address review comments on #${pr.number}" and pushes it to ${pr.head} on GitHub.`,
-    go: cx => v.pushFix(cx), cancel: () => { v.fix.confirm = false; },
-  };
   if (v.phase === "review" && v.review?.confirm && v.review.phase === "editing") {
     const event = eventsFor(pr)[v.review.cursor] ?? eventsFor(pr)[0], n = v.comments.length;
+    const head = v.review.changedHead;
+    if (head) return {
+      title: "This PR changed since your tour",
+      text: `You reviewed ${pr.headOid.slice(0, 7)}. The PR is now at ${head.slice(0, 7)}. Post "${event.label}" on the older commit anyway?`,
+      compare: `${pr.url.replace(/\/pull\/\d+\/?$/, "")}/compare/${pr.headOid}...${head}`,
+      go: cx => v.postReview(cx), cancel: () => { v.review.confirm = false; v.review.changedHead = null; },
+    };
     return {
       title: `Post "${event.label}"?`,
       text: `Posts to PR #${pr.number} as ${pr.me || "the gh account"}${n ? `, with ${n} comment${n === 1 ? "" : "s"}` : ""}. Everyone on the PR will see it.`,
@@ -64,8 +66,9 @@ export function confirmDialog(v, t) {
   const c = pendingConfirm(v);
   if (!c) return null;
   return card(t, c.title, c.text, [
-    button(t, "confirm-no", "No", "n", true, (_e, cx) => { c.cancel(); cx.notify(); }),
-    button(t, "confirm-yes", "Yes", "y", true, (_e, cx) => { c.go(cx); cx.notify(); }),
+    ...(c.compare ? [button(t, "compare", "Review changes", "", true, (_e, cx) => cx.open_url(c.compare))] : []),
+    button(t, "confirm-no", c.compare ? "Cancel" : "No", "n", true, (_e, cx) => { c.cancel(); cx.notify(); }),
+    button(t, "confirm-yes", c.compare ? "Post anyway" : "Yes", "y", true, (_e, cx) => { c.go(cx); cx.notify(); }),
   ]);
 }
 

@@ -7,6 +7,7 @@
 
 import { exec } from "herdr";
 import { sh } from "./sh.js";
+import { checkResult } from "./checks.js";
 
 const TIMEOUT = 20000;
 const MOST = 60;
@@ -44,11 +45,8 @@ const worse = (a, b) => (!a ? b : !b ? a : ORDER.indexOf(a) <= ORDER.indexOf(b) 
 
 // One check as "fail", "running", "pass" or null (it doesn't count: skipped, neutral).
 function state(status, conclusion) {
-  const s = String(status ?? "").toLowerCase(), c = String(conclusion ?? "").toLowerCase();
-  if (["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"].includes(c || s)) return "fail";
-  if (["in_progress", "queued", "pending", "waiting", "requested", "expected"].includes(s) && !c) return "running";
-  if (c === "success" || s === "success") return "pass";
-  return null;
+  const result = checkResult(status, conclusion);
+  return result === "cancelled" ? "fail" : result === "skipped" ? null : result;
 }
 
 async function json(args, cwd, on) {

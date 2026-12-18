@@ -1,6 +1,9 @@
 {
   "place": "none",
   "title": "Spaces",
+  "palette": [
+    { "title": "Refresh dev scripts", "command": "my-spaces.refresh-dev", "group": "Spaces", "words": "ports package.json server start" }
+  ],
   "cloned_from": {
     "name": "spaces",
     "version": "0.1.18"

@@ -85,13 +85,6 @@ const FILES_READ = [
   '$D --raw --numstat -z "$1" "$2" || exit 11',
   'if [ -n "$3" ]; then sep; $P "$1" "$2" -- "$3"; fi',
 ].join("\n");
-const WORK_PREFETCH = [
-  'G="git --no-optional-locks --literal-pathspecs -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c core.quotePath=false"',
-  'P="$G diff --no-ext-diff --no-textconv --no-color --no-renames --full-index --src-prefix=a/ --dst-prefix=b/ --line-prefix= --submodule=short -U3"',
-  'sep() { printf "\\n\\036__GD_SEP_7f3a__\\036\\n"; }',
-  'if [ "$1" = "1" ]; then $P --cached; fi', 'sep',
-  'if [ "$2" = "1" ]; then $P; fi',
-].join("\n");
 const PREFETCH_MAX_FILES = 80, PREFETCH_MAX_LINES = 12000, PREFETCH_MAX_BYTES = 2 * 1024 * 1024, DOC_CACHE_MAX = 40;
 function splitMultiPatch(text) {
   const out = new Map();
@@ -298,6 +291,7 @@ export default class GitDiff extends View {
       if (next) {
         this.want = null;
         this.cur = { group: next.group, path: next.path };
+        this.doc = null;
         this.listedAt = Date.now();
         const req = this.req;
         cx.spawn(async (cx) => {
@@ -392,32 +386,22 @@ export default class GitDiff extends View {
 
   prefetchPatches(cx, req, from, tip) {
     const s = req.source;
-    if (s.kind !== "work" && s.kind !== "commit" && s.kind !== "compare" && s.kind !== "branch") return;
-    let tracked = 0, lines = 0, hasStaged = false, hasUnstaged = false;
+    if (!from || !tip || !["commit", "compare", "branch"].includes(s.kind)) return;
+    let tracked = 0, lines = 0;
     for (const g of this.groups) {
       for (const f of g.files) {
         if (f.mark === "U" || f.mark === "!" || g.id === "untracked") continue;
         tracked++;
         lines += (f.add ?? 0) + (f.del ?? 0);
-        if (g.id === "staged") hasStaged = true;
-        else if (g.id === "unstaged") hasUnstaged = true;
       }
     }
     if (tracked <= 1 || tracked > PREFETCH_MAX_FILES || lines > PREFETCH_MAX_LINES) return;
     const gen = ++this.prefetchGen;
     cx.spawn(async () => {
       try {
-        if (s.kind === "work") {
-          const r = await sh(["-c", WORK_PREFETCH, "gd-prefetch", hasStaged ? "1" : "0", hasUnstaged ? "1" : "0"], { cwd: req.root, on: req.on });
-          if (this.req !== req || this.prefetchGen !== gen || r.code !== 0 || r.stdout.length > PREFETCH_MAX_BYTES) return;
-          const [stagedOut, unstagedOut] = r.stdout.split(BATCH_SEP);
-          for (const [path, patch] of splitMultiPatch(stagedOut)) this.patchCache.set(this.patchCacheKey(req, "staged", path), patch);
-          for (const [path, patch] of splitMultiPatch(unstagedOut)) this.patchCache.set(this.patchCacheKey(req, "unstaged", path), patch);
-        } else if (from && tip) {
-          const r = await this.gitOf(req, ["-c", "core.quotePath=false", ...PATCH, `-U${CONTEXT}`, from, tip, "--"]);
-          if (this.req !== req || this.prefetchGen !== gen || r.code !== 0 || r.stdout.length > PREFETCH_MAX_BYTES) return;
-          for (const [path, patch] of splitMultiPatch(r.stdout)) this.patchCache.set(this.patchCacheKey(req, "files", path), patch);
-        }
+        const r = await this.gitOf(req, ["-c", "core.quotePath=false", ...PATCH, `-U${CONTEXT}`, from, tip, "--"]);
+        if (this.req !== req || this.prefetchGen !== gen || r.code !== 0 || r.stdout.length > PREFETCH_MAX_BYTES) return;
+        for (const [path, patch] of splitMultiPatch(r.stdout)) this.patchCache.set(this.patchCacheKey(req, "files", path), patch);
       } catch { /* single-file open() will fetch on demand */ }
     });
   }
@@ -502,11 +486,6 @@ export default class GitDiff extends View {
       }
     }
     if (this.req !== req) return;
-    if (s.kind === "work") {
-      this.docCache.clear();
-      this.patchCache.clear();
-      if (prefetched) this.patchCache.set(this.patchCacheKey(req, prefetched.group, prefetched.path), prefetched.patch);
-    }
     this.from = from; this.range = range; this.workHead = head;
     groups = groups.filter((g) => g.files.length);
     this.groups = groups; this.error = null; this.loaded = true;
@@ -521,7 +500,7 @@ export default class GitDiff extends View {
     if (other) { this.whole = false; this.cur = { group: next.group, path: next.path }; }
     // A commit's file never changes; an uncommitted one is read again every time, since the
     // same line can be edited twice and the list would look the same.
-    if (other || !this.doc || s.kind === "work") await this.open(cx, other);
+    if (other || !this.doc || s.kind === "work") await this.open(cx, other, prefetched);
     this.prefetchPatches(cx, req, from, range?.tip ?? (s.kind === "commit" || s.kind === "compare" ? review.sourceEnds(s)[1] : null));
   }
 
@@ -691,7 +670,7 @@ export default class GitDiff extends View {
   }
 
   // Reads the diff of the file shown. `fresh`: another file than before, so from its top.
-  async open(cx, fresh) {
+  async open(cx, fresh, batch = null) {
     const req = this.req, s = req.source, cur = this.cur, f = this.file(), from = this.from;
     if (!f) return;
     const turn = this.opening = (this.opening ?? 0) + 1;
@@ -715,8 +694,10 @@ export default class GitDiff extends View {
         const range = s.kind === "work" ? (cur.group === "staged" ? ["--cached"] : [])
           : s.kind === "history" ? (step?.sha ? [step.parent ?? await this.emptyTree(req), step.sha] : ["HEAD"])
           : [from, this.range?.tip ?? review.sourceEnds(s)[1]];
-        // LOCAL: reuse batched or prefetched raw patch when available (0 WSL execs).
-        const cachedPatch = !whole && s.kind !== "history" && !step?.from ? this.patchCache.get(this.patchCacheKey(req, cur.group, f.path)) : undefined;
+        // Only the current status read can supply a working-tree patch. Never reuse one across selections.
+        const cachedPatch = whole || s.kind === "history" ? undefined
+          : s.kind === "work" ? (batch?.path === f.path && batch.group === cur.group ? batch.patch : undefined)
+          : this.patchCache.get(this.patchCacheKey(req, cur.group, f.path));
         if (cachedPatch !== undefined) {
           raw = cachedPatch;
         } else {
@@ -756,7 +737,7 @@ export default class GitDiff extends View {
     this.styleRows(doc);
     if (s.kind === "branch") doc.anchors = review.anchors({ hunks });
     this.doc = doc;
-    this.putDoc(this.docCacheKey(req, cur, whole, s.kind === "history" ? this.stepId : null), doc);
+    if (s.kind !== "work") this.putDoc(this.docCacheKey(req, cur, whole, s.kind === "history" ? this.stepId : null), doc);
     if (fresh) {
       this.scrollGoal = this.wrap ? { doc, index: 0 } : null;
       this.scroll.scroll_to_item(0, "top");
@@ -872,7 +853,7 @@ export default class GitDiff extends View {
     this.cur = nextCur; this.whole = false; this.actionError = null;
     this.remember("last", JSON.stringify({ ...this.req, path: f.path, group: f.group }));
     // LOCAL: instant synchronous switch on docCache hit; otherwise notify immediately for highlight + loading state.
-    const cached = this.docCache.get(this.docCacheKey(this.req, nextCur, false, this.req.source.kind === "history" ? this.stepId : null));
+    const cached = this.req.source.kind !== "work" && this.docCache.get(this.docCacheKey(this.req, nextCur, false, this.req.source.kind === "history" ? this.stepId : null));
     if (cached) {
       this.opening = (this.opening ?? 0) + 1;
       this.doc = cached;

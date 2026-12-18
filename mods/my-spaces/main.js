@@ -10,7 +10,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import * as dev from "./dev.js";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, checking } from "herdr";
+import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, checking, nextCommand } from "herdr";
 
 // my-status builds the space with the default space layout profile (space-layouts.js).
 function newSpaceWithLayout(args) {
@@ -37,10 +37,7 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
-function place(s, ps) {
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-}
+const place = dev.place;
 const ROW_HEIGHT = 28;
 // A row whose git line shows under the name.
 const ROW_HEIGHT_GIT = 42;
@@ -231,6 +228,9 @@ export default class Spaces extends View {
     this.colorQueued = false;
     if (checking()) return;
     this.refreshMachines(cx);
+    cx.spawn(async () => {
+      for (;;) if (await nextCommand() === "refresh-dev") dev.refresh();
+    });
     cx.timer.every(15000, cx => { if (window()?.visible !== false) this.refreshMachines(cx); });
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
@@ -411,6 +411,7 @@ export default class Spaces extends View {
       const name = repoName(repo);
       const [ahead, behind] = counts ? counts.trim().split(/\s+/).map(Number) : [0, 0];
       const info = { name, branch: branch.replace(/^refs\/heads\//, "") || "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), on, top, linked: repo !== `${top}/.git` };
+      if (this.git[key]?.branch !== info.branch) dev.invalidate(top, on);
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -772,6 +773,10 @@ export default class Spaces extends View {
   devLine(id, d, top, on, t) {
     const text = (s, c) => div().min_w(0).truncate().text_color(c).child(s);
     const line = h_flex().id(`dev-line-${id}`).min_w(0).gap(4).items_center().text_size(11.5).font_normal();
+    if (d.behind === "unknown") return line
+      .child(text("Can't check · run?", t.ansi3))
+      .child(devChip(`dev-run-${id}`, "yes", t.ansi2, "Start without checking upstream", cx => dev.skipPull(top, on, cx)))
+      .child(devChip(`dev-cancel-${id}`, "no", t.ansi1, "Cancel start", cx => dev.cancelStart(top, on, cx)));
     if (d.behind) return line
       .child(text(`${d.behind} behind \u00b7 pull?`, t.ansi3))
       .child(devChip(`dev-pull-y-${id}`, "yes", t.ansi2, `Pull ${d.behind} commit${d.behind === 1 ? "" : "s"}, then start`, (cx) => dev.pull(top, on, cx)))

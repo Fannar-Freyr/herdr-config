@@ -4,6 +4,9 @@
 // shared by every copy of the panel.
 
 import { exec, shared, setShared, appHome, readTextFile } from "herdr";
+import { checkResult } from "./checks.js";
+import { machine } from "./machine.js";
+import { threads } from "./freshness.js";
 
 const FRAGMENT = [
   "fragment P on PullRequest { number title titleHTML bodyHTML url isDraft updatedAt reviewDecision headRefOid headRefName",
@@ -11,7 +14,7 @@ const FRAGMENT = [
   "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
   // Local addition: Copilot reviewing and unresolved review threads, as my-status's pr.js reads them.
   "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on Bot { login } } } }",
-  "reviewThreads(first: 100) { nodes { isResolved } }",
+  "reviewThreads(first: 100) { totalCount nodes { isResolved } }",
   "timelineItems(last: 40, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, PULL_REQUEST_REVIEW]) { nodes { __typename",
   "... on ReviewRequestedEvent { requestedReviewer { ... on Bot { login } } }",
   "... on ReviewRequestRemovedEvent { requestedReviewer { ... on Bot { login } } }",
@@ -22,6 +25,8 @@ const REVIEW = "is:pr is:open user-review-requested:@me archived:false -author:a
 const TEAM_REVIEW = (team) => `is:pr is:open team-review-requested:${team} -author:@me archived:false -author:app/dependabot sort:updated-desc`;
 
 async function reviewTeams() {
+  const cfg = await machine();
+  if (cfg.reviewTeams) return cfg.reviewTeams;
   try {
     const raw = await readTextFile(`${appHome()}/mods/git-panel/local.json`);
     const teams = JSON.parse(raw || "{}")?.reviewTeams;
@@ -40,8 +45,6 @@ function buildQuery(teams) {
   teams.forEach((team, i) => { variables[`team${i}`] = TEAM_REVIEW(team); });
   return { query: `query(${vars.join(", ")}) { viewer { login } ${fields.join(" ")} } ${FRAGMENT}`, variables };
 }
-// Skipped and neutral checks count as passed in GitHub's rollup.
-const CHECKS = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail", PENDING: "running", EXPECTED: "running" };
 
 // How often to read again: normally, while a check runs or Copilot reviews, and after a failed read.
 const EVERY = 60000, RUNNING = 20000, FAILED = 180000;
@@ -103,9 +106,9 @@ function shape(n) {
     branch: n.headRefName, keys: [...keys],
     repo: n.repository?.nameWithOwner ?? "", author: n.author?.login ?? "ghost",
     updated: Date.parse(n.updatedAt) / 1000, oid: n.headRefOid, review: n.reviewDecision ?? null,
-    checks: CHECKS[n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state] ?? null,
+    checks: checkResult(n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
     reviewing: reviewing(n),
-    unresolved: (n.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved).length,
+    ...threads(n.reviewThreads),
     tickets,
   };
 }
@@ -120,7 +123,7 @@ export function invalidate(on) {
 
 export function due(on, now) {
   const r = get(on);
-  if (!r) return true;
+  if (!r || r.generation !== shared("prs.refresh")) return true;
   if (busy(r)) return false;
   if (r.invalid || r.at == null) return true;
   if (r.error) return now - r.at > FAILED;
@@ -206,8 +209,9 @@ async function graphql(on) {
 // task (`cx.spawn`), since a host call begun outside one doesn't go on.
 export function start(on) {
   const key = on ?? "", was = reads.get(key);
-  if (busy(was)) return null;
-  const r = { ...was, loading: true, invalid: false, started: Date.now() };
+  const generation = shared("prs.refresh");
+  if (busy(was) && was.generation === generation) return null;
+  const r = { ...was, generation, loading: true, invalid: false, started: Date.now() };
   reads.set(key, r);
   return r;
 }
@@ -215,7 +219,7 @@ export function start(on) {
 export async function fetch(on, r) {
   try {
     const d = await graphql(on);
-    if (get(on) !== r || r.invalid) return;
+    if (get(on) !== r || r.invalid || r.generation !== shared("prs.refresh")) return;
     const list = (s) => (s?.nodes ?? []).filter((n) => n?.number).map((n) => ({ ...shape(n), viewer: d.viewer?.login }));
     const seen = new Set();
     const review = [];
@@ -236,11 +240,18 @@ export async function fetch(on, r) {
       const key = `${p.repo}#${p.number}`;
       if (p.checks) ciEntries.push([key, p.checks]);
       items[key] = { oid: p.oid, updated: p.updated, checks: p.checks, draft: p.draft,
-        reviewing: p.reviewing, unresolved: p.unresolved, keys: p.keys, url: p.url, branch: p.branch };
+        reviewing: p.reviewing, unresolved: p.unresolved, incomplete: p.incomplete, keys: p.keys, url: p.url,
+        branch: p.branch, review: p.review, title: p.title };
     }
     setShared("git-panel.prs", { on: on ?? null, at: r.started, items });
     publishAll(ciEntries);
+    r.success = r.started;
     r.error = null;
-  } catch (e) { r.error = String(e?.message ?? e); }
+  } catch (e) {
+    if (get(on) !== r || r.invalid || r.generation !== shared("prs.refresh")) return;
+    r.error = String(e?.message ?? e);
+    const last = shared("git-panel.prs");
+    if (last && last.on === (on ?? null) && !last.stale) setShared("git-panel.prs", { ...last, stale: true });
+  }
   finally { r.loading = false; r.at = Date.now(); }
 }

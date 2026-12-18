@@ -1,0 +1,9 @@
+{
+  "profile": "work",
+  "layout": "work",
+  "agent": "copilot",
+  "jira": true,
+  "aiUsage": true,
+  "ciRepo": "/path/to/work/repo",
+  "node": "node"
+}

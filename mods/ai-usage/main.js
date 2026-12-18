@@ -4,6 +4,7 @@ import { spaces, panes, agents, shared, setShared, theme, run, checking, window,
 import { readUsage, releaseReads, sessionAgents } from "./source.js";
 import { iso, period } from "./period.js";
 import { Dashboard } from "./dashboard.js";
+import { machine } from "./machine.js";
 
 // Today's AI credits (AIC) and tokens per space and per Copilot CLI session.
 // 1 AIC = 1e9 nano-AIU, the unit the CLI's own "Session: N AIC used" counts.
@@ -63,14 +64,24 @@ const sum = (hours) => Object.values(hours).reduce((a, b) => a.map((v, i) => v +
 
 export default class AiUsage extends View {
   init(_props, cx) {
-    if (props()?.weekly) {
+    const initial = props() ?? {};
+    if (checking()) return this.start(initial, cx);
+    cx.spawn(async cx => {
+      this.config = await machine();
+      if (this.config.aiUsage) this.start(initial, cx);
+      cx.notify();
+    });
+  }
+
+  start(initial, cx) {
+    if (initial.weekly) {
       this.dashboard = new Dashboard();
-      this.dashboard.init(cx);
+      this.dashboard.init(cx, initial);
       return;
     }
 
     this.sessions = checking() ? [] : null;
-    this.sidebar = !!props()?.sidebar;
+    this.sidebar = !!initial.sidebar;
     this.size = { width: 220, height: 210 };
     this.error = null;
     try { this.open = new Set(JSON.parse(localStorage.getItem("open") ?? "[]")); }
@@ -237,6 +248,8 @@ export default class AiUsage extends View {
   }
 
   render(cx) {
+    if (!checking() && !this.config?.aiUsage) return div().p(10).text_size(12).text_color(theme().muted)
+      .child(this.config ? this.config.error ?? "AI usage is disabled in machine.local.json" : "");
     if (this.dashboard) return this.dashboard.render(cx);
     if (!this.sidebar) this.drawnIn = focused()?.tab;
     const t = theme();
